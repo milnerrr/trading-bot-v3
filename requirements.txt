@@ -1,0 +1,12 @@
+alpaca-py
+pandas-ta
+transformers
+torch
+openai
+apscheduler
+python-dotenv
+discord-webhook
+requests
+pandas
+numpy
+pytest
