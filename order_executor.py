@@ -1,2 +1,181 @@
-"""Alpaca order placement wrapper — always use bracket/OCO orders."""
-# TODO: implement order submission with stop + target set at entry
+"""Alpaca order placement wrapper — always uses bracket/OCO orders with stop and target."""
+
+import logging
+import math
+from typing import Any, Dict, Optional
+
+from alpaca.trading.client import TradingClient
+from alpaca.trading.enums import OrderSide, TimeInForce
+from alpaca.trading.requests import (
+    ClosePositionRequest,
+    MarketOrderRequest,
+)
+
+import config
+
+logger = logging.getLogger(__name__)
+
+
+class OrderExecutor:
+    """Wraps Alpaca Trading API. Every entry uses bracket orders with stop + target."""
+
+    def __init__(self) -> None:
+        self.client = TradingClient(
+            api_key=config.ALPACA_KEY,
+            secret_key=config.ALPACA_SECRET,
+            paper=config.MODE == "paper",
+        )
+
+    def _get_account(self) -> Optional[Any]:
+        """Fetch the current Alpaca account."""
+        try:
+            return self.client.get_account()
+        except Exception as e:
+            logger.error("Failed to get account: %s", e)
+            return None
+
+    def _is_market_open(self) -> bool:
+        """Check if the market is currently open."""
+        try:
+            clock = self.client.get_clock()
+            return clock.is_open
+        except Exception as e:
+            logger.error("Failed to check market clock: %s", e)
+            return False
+
+    def _calculate_position_size(self, price: float) -> int:
+        """Calculate share quantity based on max 5% of capital per trade."""
+        max_dollar = config.CAPITAL_USD * config.MAX_POSITION_SIZE
+        qty = math.floor(max_dollar / price)
+        return max(qty, 0)
+
+    def submit_bracket_order(
+        self,
+        symbol: str,
+        side: str,
+        price: float,
+        atr: float,
+    ) -> Optional[Dict[str, Any]]:
+        """Submit a bracket (OCO) order with stop loss and take profit.
+
+        Args:
+            symbol: Ticker symbol.
+            side: 'long' or 'short'.
+            price: Current market price for position sizing.
+            atr: ATR(14) value for stop/target calculation.
+
+        Returns:
+            Dict with order details or None on failure.
+        """
+        # Pre-flight: market open check
+        if not self._is_market_open():
+            logger.warning("Market is closed — order for %s not submitted", symbol)
+            return None
+
+        # Pre-flight: buying power check
+        account = self._get_account()
+        if account is None:
+            return None
+
+        buying_power = float(account.buying_power)
+        qty = self._calculate_position_size(price)
+        if qty <= 0:
+            logger.warning("Position size 0 for %s @ %.2f — skipping", symbol, price)
+            return None
+
+        order_cost = qty * price
+        if order_cost > buying_power:
+            logger.warning(
+                "Insufficient buying power for %s: need $%.2f, have $%.2f",
+                symbol, order_cost, buying_power,
+            )
+            return None
+
+        # Calculate stop and target
+        if side == "long":
+            stop_price = round(price - (atr * config.STOP_LOSS_ATR_MULT), 2)
+            take_profit = round(price + (atr * config.TAKE_PROFIT_ATR_MULT), 2)
+            order_side = OrderSide.BUY
+        else:
+            stop_price = round(price + (atr * config.STOP_LOSS_ATR_MULT), 2)
+            take_profit = round(price - (atr * config.TAKE_PROFIT_ATR_MULT), 2)
+            order_side = OrderSide.SELL
+
+        # Ensure prices are positive
+        stop_price = max(stop_price, 0.01)
+        take_profit = max(take_profit, 0.01)
+
+        try:
+            order_request = MarketOrderRequest(
+                symbol=symbol,
+                qty=qty,
+                side=order_side,
+                time_in_force=TimeInForce.DAY,
+                order_class="bracket",
+                stop_loss={"stop_price": stop_price},
+                take_profit={"limit_price": take_profit},
+            )
+            order = self.client.submit_order(order_request)
+            logger.info(
+                "Bracket order submitted: %s %s %d x %s | stop=%.2f target=%.2f | order_id=%s",
+                side, symbol, qty, price, stop_price, take_profit, order.id,
+            )
+            return {
+                "order_id": str(order.id),
+                "symbol": symbol,
+                "side": side,
+                "qty": qty,
+                "price": price,
+                "stop": stop_price,
+                "target": take_profit,
+                "status": str(order.status),
+            }
+        except Exception as e:
+            logger.error("Failed to submit bracket order for %s: %s", symbol, e)
+            return None
+
+    def cancel_all_orders(self) -> bool:
+        """Cancel all open orders."""
+        try:
+            self.client.cancel_orders()
+            logger.info("All open orders cancelled")
+            return True
+        except Exception as e:
+            logger.error("Failed to cancel all orders: %s", e)
+            return False
+
+    def close_all_positions(self) -> bool:
+        """Close all open positions."""
+        try:
+            self.client.close_all_positions(cancel_orders=True)
+            logger.info("All positions closed")
+            return True
+        except Exception as e:
+            logger.error("Failed to close all positions: %s", e)
+            return False
+
+    def close_position(self, symbol: str) -> bool:
+        """Close a specific position by symbol."""
+        try:
+            self.client.close_position(symbol)
+            logger.info("Position closed: %s", symbol)
+            return True
+        except Exception as e:
+            logger.error("Failed to close position %s: %s", symbol, e)
+            return False
+
+    def get_positions(self) -> list:
+        """Return all current positions from Alpaca."""
+        try:
+            return self.client.get_all_positions()
+        except Exception as e:
+            logger.error("Failed to get positions: %s", e)
+            return []
+
+    def get_clock(self) -> Optional[Any]:
+        """Return the Alpaca market clock."""
+        try:
+            return self.client.get_clock()
+        except Exception as e:
+            logger.error("Failed to get clock: %s", e)
+            return None

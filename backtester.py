@@ -1,2 +1,341 @@
-"""Offline strategy validation."""
-# TODO: implement backtesting against historical OHLCV data
+"""Offline strategy validation — replay historical bars through the signal engine."""
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+from alpaca.data.historical import StockHistoricalDataClient
+from alpaca.data.requests import StockBarsRequest
+from alpaca.data.timeframe import TimeFrame
+
+import config
+from signal_engine import SignalEngine
+
+logger = logging.getLogger(__name__)
+
+
+class BacktestTrade:
+    """Represents a single simulated trade."""
+
+    def __init__(
+        self,
+        symbol: str,
+        side: str,
+        entry_price: float,
+        entry_time: datetime,
+        stop: float,
+        target: float,
+        qty: int,
+    ) -> None:
+        self.symbol = symbol
+        self.side = side
+        self.entry_price = entry_price
+        self.entry_time = entry_time
+        self.stop = stop
+        self.target = target
+        self.qty = qty
+        self.exit_price: Optional[float] = None
+        self.exit_time: Optional[datetime] = None
+        self.pnl: float = 0.0
+        self.exit_reason: str = ""
+
+    def check_exit(self, high: float, low: float, close: float, bar_time: datetime) -> bool:
+        """Check if stop or target is hit on the given bar. Returns True if exited."""
+        if self.side == "long":
+            if low <= self.stop:
+                self.exit_price = self.stop
+                self.exit_time = bar_time
+                self.pnl = (self.stop - self.entry_price) * self.qty
+                self.exit_reason = "stop"
+                return True
+            if high >= self.target:
+                self.exit_price = self.target
+                self.exit_time = bar_time
+                self.pnl = (self.target - self.entry_price) * self.qty
+                self.exit_reason = "target"
+                return True
+        else:  # short
+            if high >= self.stop:
+                self.exit_price = self.stop
+                self.exit_time = bar_time
+                self.pnl = (self.entry_price - self.stop) * self.qty
+                self.exit_reason = "stop"
+                return True
+            if low <= self.target:
+                self.exit_price = self.target
+                self.exit_time = bar_time
+                self.pnl = (self.entry_price - self.target) * self.qty
+                self.exit_reason = "target"
+                return True
+        return False
+
+    def force_close(self, close: float, bar_time: datetime) -> None:
+        """Force close at EOD."""
+        self.exit_price = close
+        self.exit_time = bar_time
+        if self.side == "long":
+            self.pnl = (close - self.entry_price) * self.qty
+        else:
+            self.pnl = (self.entry_price - close) * self.qty
+        self.exit_reason = "eod"
+
+
+class Backtester:
+    """Replays historical 5-min bars through the signal engine and simulates trades."""
+
+    def __init__(self, capital: float = config.CAPITAL_USD) -> None:
+        self.capital = capital
+        self.data_client = StockHistoricalDataClient(
+            api_key=config.ALPACA_KEY,
+            secret_key=config.ALPACA_SECRET,
+        )
+        self.signal_engine = SignalEngine()
+        self.trades: List[BacktestTrade] = []
+
+    def download_bars(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> Optional[pd.DataFrame]:
+        """Download historical 5-min OHLCV bars from Alpaca."""
+        try:
+            request = StockBarsRequest(
+                symbol_or_symbols=symbol,
+                timeframe=TimeFrame.Minute,
+                start=start,
+                end=end,
+            )
+            bars = self.data_client.get_stock_bars(request)
+            df = bars.df
+            if df.empty:
+                logger.warning("No bars for %s between %s and %s", symbol, start, end)
+                return None
+            if isinstance(df.index, pd.MultiIndex):
+                df = df.droplevel("symbol")
+            df = df.reset_index()
+            df.columns = [c.lower() for c in df.columns]
+            return df
+        except Exception as e:
+            logger.error("Failed to download bars for %s: %s", symbol, e)
+            return None
+
+    def run(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+        sentiment_score: float = 0.6,
+    ) -> Dict[str, Any]:
+        """Run backtest for a single symbol over a date range.
+
+        Args:
+            symbol: Ticker to backtest.
+            start: Start datetime.
+            end: End datetime.
+            sentiment_score: Fixed sentiment score (no live news in backtest).
+
+        Returns:
+            Summary dict with stats and trade log.
+        """
+        logger.info("Backtesting %s from %s to %s", symbol, start, end)
+
+        df = self.download_bars(symbol, start, end)
+        if df is None or len(df) < 30:
+            return {"error": "Insufficient data"}
+
+        df = self.signal_engine.calculate_indicators(df)
+
+        trades: List[BacktestTrade] = []
+        open_trade: Optional[BacktestTrade] = None
+        day_trade_dates: List[str] = []  # PDT tracking
+        daily_trades: Dict[str, int] = {}  # date -> count
+
+        lookback = 25  # minimum bars needed for indicators
+
+        for i in range(lookback, len(df)):
+            bar = df.iloc[i]
+            bar_time = pd.Timestamp(bar["timestamp"]) if "timestamp" in bar else pd.Timestamp.now()
+            bar_date = str(bar_time.date()) if hasattr(bar_time, "date") else ""
+            high = bar["high"]
+            low = bar["low"]
+            close = bar["close"]
+
+            # Check exit for open trade
+            if open_trade is not None:
+                if open_trade.check_exit(high, low, close, bar_time):
+                    trades.append(open_trade)
+                    # Track day trade for PDT
+                    entry_date = str(open_trade.entry_time.date()) if hasattr(open_trade.entry_time, "date") else ""
+                    if entry_date == bar_date:
+                        day_trade_dates.append(bar_date)
+                    open_trade = None
+                continue
+
+            # PDT check: count day trades in last 5 unique dates
+            recent_dates = set(day_trade_dates[-15:])  # last 15 entries covers 5 biz days
+            # Count unique dates with day trades in last 5 trading days
+            rolling_count = len([d for d in recent_dates if d >= str((bar_time - timedelta(days=7)).date())])
+            if rolling_count >= config.MAX_DAY_TRADES_ROLLING_5_DAYS:
+                continue
+
+            # Max trades per day
+            today_count = daily_trades.get(bar_date, 0)
+            if today_count >= config.MAX_TRADES_PER_DAY:
+                continue
+
+            # Evaluate signal using preceding bars
+            window = df.iloc[max(0, i - 99):i + 1].copy()
+            signal = self.signal_engine.evaluate_signals(window, sentiment_score)
+
+            if signal is None or signal["direction"] is None:
+                continue
+
+            atr = signal["atr"]
+            if atr < config.MIN_ATR:
+                continue
+
+            direction = signal["direction"]
+            price = close
+            qty = max(int((self.capital * config.MAX_POSITION_SIZE) / price), 1)
+
+            if direction == "long":
+                stop = round(price - atr * config.STOP_LOSS_ATR_MULT, 2)
+                target = round(price + atr * config.TAKE_PROFIT_ATR_MULT, 2)
+            else:
+                stop = round(price + atr * config.STOP_LOSS_ATR_MULT, 2)
+                target = round(price - atr * config.TAKE_PROFIT_ATR_MULT, 2)
+
+            open_trade = BacktestTrade(
+                symbol=symbol,
+                side=direction,
+                entry_price=price,
+                entry_time=bar_time,
+                stop=stop,
+                target=target,
+                qty=qty,
+            )
+            daily_trades[bar_date] = today_count + 1
+
+        # Force close any remaining open trade
+        if open_trade is not None:
+            last_bar = df.iloc[-1]
+            last_time = pd.Timestamp(last_bar.get("timestamp", pd.Timestamp.now()))
+            open_trade.force_close(last_bar["close"], last_time)
+            trades.append(open_trade)
+
+        self.trades = trades
+        return self._compute_summary(trades, symbol, start, end)
+
+    def _compute_summary(
+        self,
+        trades: List[BacktestTrade],
+        symbol: str,
+        start: datetime,
+        end: datetime,
+    ) -> Dict[str, Any]:
+        """Compute summary statistics from a list of backtest trades."""
+        if not trades:
+            return {
+                "symbol": symbol,
+                "start": str(start),
+                "end": str(end),
+                "total_trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "win_rate": 0.0,
+                "total_pnl": 0.0,
+                "max_drawdown": 0.0,
+                "trade_log": [],
+            }
+
+        pnls = [t.pnl for t in trades]
+        wins = [p for p in pnls if p > 0]
+        losses = [p for p in pnls if p <= 0]
+        total_pnl = sum(pnls)
+
+        # Max drawdown from cumulative P&L
+        cumulative = []
+        running = 0.0
+        for p in pnls:
+            running += p
+            cumulative.append(running)
+
+        peak = cumulative[0]
+        max_drawdown = 0.0
+        for val in cumulative:
+            if val > peak:
+                peak = val
+            dd = peak - val
+            if dd > max_drawdown:
+                max_drawdown = dd
+
+        trade_log = []
+        for t in trades:
+            trade_log.append({
+                "symbol": t.symbol,
+                "side": t.side,
+                "entry_price": t.entry_price,
+                "entry_time": str(t.entry_time),
+                "exit_price": t.exit_price,
+                "exit_time": str(t.exit_time),
+                "pnl": round(t.pnl, 2),
+                "exit_reason": t.exit_reason,
+            })
+
+        summary = {
+            "symbol": symbol,
+            "start": str(start),
+            "end": str(end),
+            "total_trades": len(trades),
+            "wins": len(wins),
+            "losses": len(losses),
+            "win_rate": len(wins) / len(trades) if trades else 0.0,
+            "total_pnl": round(total_pnl, 2),
+            "avg_pnl": round(total_pnl / len(trades), 2),
+            "max_drawdown": round(max_drawdown, 2),
+            "trade_log": trade_log,
+        }
+
+        logger.info("Backtest complete: %d trades, %.1f%% win rate, P&L=$%.2f, MaxDD=$%.2f",
+                     summary["total_trades"], summary["win_rate"] * 100,
+                     summary["total_pnl"], summary["max_drawdown"])
+        return summary
+
+    def print_summary(self, summary: Dict[str, Any]) -> None:
+        """Pretty-print backtest results to console."""
+        print(f"\n{'='*60}")
+        print(f"Backtest: {summary.get('symbol', '?')} | {summary.get('start', '')} → {summary.get('end', '')}")
+        print(f"{'='*60}")
+        print(f"Total Trades:  {summary.get('total_trades', 0)}")
+        print(f"Wins:          {summary.get('wins', 0)}")
+        print(f"Losses:        {summary.get('losses', 0)}")
+        print(f"Win Rate:      {summary.get('win_rate', 0):.1%}")
+        print(f"Total P&L:     ${summary.get('total_pnl', 0):.2f}")
+        print(f"Avg P&L/Trade: ${summary.get('avg_pnl', 0):.2f}")
+        print(f"Max Drawdown:  ${summary.get('max_drawdown', 0):.2f}")
+        print(f"{'='*60}")
+
+        if summary.get("trade_log"):
+            print(f"\n{'Trade Log':^60}")
+            print(f"{'-'*60}")
+            for t in summary["trade_log"]:
+                pnl_str = f"+${t['pnl']:.2f}" if t["pnl"] >= 0 else f"-${abs(t['pnl']):.2f}"
+                print(f"  {t['side']:5s} {t['symbol']} @ ${t['entry_price']:.2f} → "
+                      f"${t['exit_price']:.2f} | {pnl_str:>10s} | {t['exit_reason']}")
+        print()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Backtest trading strategy")
+    parser.add_argument("--symbol", default="TSLA", help="Symbol to backtest")
+    parser.add_argument("--days", type=int, default=30, help="Number of days to look back")
+    parser.add_argument("--sentiment", type=float, default=0.6, help="Fixed sentiment score")
+    args = parser.parse_args()
+
+    end = datetime.utcnow()
+    start = end - timedelta(days=args.days)
+
+    bt = Backtester()
+    results = bt.run(args.symbol, start, end, sentiment_score=args.sentiment)
+    bt.print_summary(results)

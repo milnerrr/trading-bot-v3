@@ -1,2 +1,128 @@
-"""Discord webhook alerts."""
-# TODO: implement alerts for entries, exits, kill switch, PDT limit, EOD summary
+"""Discord webhook alerts — rich embeds for trade events, kill switches, and EOD summaries."""
+
+import logging
+from typing import Optional
+
+from discord_webhook import DiscordEmbed, DiscordWebhook
+
+import config
+
+logger = logging.getLogger(__name__)
+
+
+class Notifier:
+    """Sends formatted Discord alerts for all trading events."""
+
+    def __init__(self, webhook_url: Optional[str] = None) -> None:
+        self.webhook_url = webhook_url or config.DISCORD_URL
+        if not self.webhook_url:
+            logger.warning("DISCORD_WEBHOOK_URL not set — notifications disabled")
+
+    def _send(self, embed: DiscordEmbed) -> None:
+        """Send an embed to Discord. Fails gracefully."""
+        if not self.webhook_url:
+            return
+        try:
+            webhook = DiscordWebhook(url=self.webhook_url)
+            webhook.add_embed(embed)
+            response = webhook.execute()
+            if response and hasattr(response, "status_code"):
+                if response.status_code not in (200, 204):
+                    logger.warning("Discord returned status %s", response.status_code)
+        except Exception as e:
+            logger.error("Discord notification failed: %s", e)
+
+    def notify_entry(
+        self,
+        symbol: str,
+        side: str,
+        entry: float,
+        stop: float,
+        target: float,
+        pdt_remaining: int,
+    ) -> None:
+        """Alert on new position opened."""
+        embed = DiscordEmbed(
+            title=f"{'🟢' if side == 'long' else '🔴'} New {side.upper()} — {symbol}",
+            color="03b2f8" if side == "long" else "e74c3c",
+        )
+        embed.add_embed_field(name="Entry", value=f"${entry:.2f}", inline=True)
+        embed.add_embed_field(name="Stop", value=f"${stop:.2f}", inline=True)
+        embed.add_embed_field(name="Target", value=f"${target:.2f}", inline=True)
+        embed.add_embed_field(name="PDT Remaining", value=str(pdt_remaining), inline=True)
+        embed.set_footer(text=f"Mode: {config.MODE}")
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info("Notified entry: %s %s @ %.2f", side, symbol, entry)
+
+    def notify_exit(self, symbol: str, pnl: float, reason: str) -> None:
+        """Alert on position closed."""
+        color = "2ecc71" if pnl >= 0 else "e74c3c"
+        pnl_str = f"+${pnl:.2f}" if pnl >= 0 else f"-${abs(pnl):.2f}"
+        embed = DiscordEmbed(
+            title=f"{'✅' if pnl >= 0 else '❌'} Closed — {symbol}",
+            color=color,
+        )
+        embed.add_embed_field(name="P&L", value=pnl_str, inline=True)
+        embed.add_embed_field(name="Reason", value=reason, inline=True)
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info("Notified exit: %s pnl=%.2f reason=%s", symbol, pnl, reason)
+
+    def notify_kill_switch(self, reason: str, day_pnl: float) -> None:
+        """Alert when a kill switch is triggered."""
+        embed = DiscordEmbed(
+            title="⚠️ Kill Switch Triggered",
+            description=reason,
+            color="e67e22",
+        )
+        pnl_str = f"+${day_pnl:.2f}" if day_pnl >= 0 else f"-${abs(day_pnl):.2f}"
+        embed.add_embed_field(name="Day P&L", value=pnl_str, inline=True)
+        embed.set_timestamp()
+        self._send(embed)
+        logger.warning("Kill switch: %s | day_pnl=%.2f", reason, day_pnl)
+
+    def notify_pdt_limit(self, next_available_date: str) -> None:
+        """Alert when PDT rolling limit is reached."""
+        embed = DiscordEmbed(
+            title="🚫 PDT Limit Reached",
+            description=(
+                f"Rolling 5-day day trade cap ({config.MAX_DAY_TRADES_ROLLING_5_DAYS}) hit. "
+                f"No new day trade entries until oldest trade rolls off."
+            ),
+            color="e74c3c",
+        )
+        embed.add_embed_field(name="Next Available", value=next_available_date, inline=True)
+        embed.set_timestamp()
+        self._send(embed)
+        logger.warning("PDT limit reached — next available: %s", next_available_date)
+
+    def notify_eod_summary(
+        self,
+        trades: int,
+        wins: int,
+        losses: int,
+        total_pnl: float,
+        win_rate: float,
+        pdt_used: int,
+    ) -> None:
+        """End-of-day summary embed."""
+        color = "2ecc71" if total_pnl >= 0 else "e74c3c"
+        pnl_str = f"+${total_pnl:.2f}" if total_pnl >= 0 else f"-${abs(total_pnl):.2f}"
+        embed = DiscordEmbed(
+            title="📊 End of Day Summary",
+            color=color,
+        )
+        embed.add_embed_field(name="Trades", value=str(trades), inline=True)
+        embed.add_embed_field(name="Wins", value=str(wins), inline=True)
+        embed.add_embed_field(name="Losses", value=str(losses), inline=True)
+        embed.add_embed_field(name="Total P&L", value=pnl_str, inline=True)
+        embed.add_embed_field(name="Win Rate", value=f"{win_rate:.0%}", inline=True)
+        embed.add_embed_field(name="PDT Used (week)", value=str(pdt_used), inline=True)
+        embed.set_footer(text=f"Capital: ${config.CAPITAL_USD:,} | Mode: {config.MODE}")
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info(
+            "EOD summary sent: trades=%d pnl=%.2f win_rate=%.2f",
+            trades, total_pnl, win_rate,
+        )
