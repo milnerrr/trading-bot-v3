@@ -8,7 +8,7 @@ ALPACA_KEY    = os.getenv("ALPACA_PAPER_KEY") if MODE == "paper" else os.getenv(
 ALPACA_SECRET = os.getenv("ALPACA_PAPER_SECRET") if MODE == "paper" else os.getenv("ALPACA_LIVE_SECRET")
 BASE_URL      = "https://paper-api.alpaca.markets" if MODE == "paper" else "https://api.alpaca.markets"
 
-OPENAI_KEY    = os.getenv("OPENAI_API_KEY")
+ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY")
 DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 
 # === INSTRUMENT UNIVERSE ===

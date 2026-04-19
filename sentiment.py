@@ -1,7 +1,7 @@
-"""FinBERT + GPT-4o news scoring layer.
+"""FinBERT + Claude news scoring layer.
 
 FinBERT runs on every cycle for fast headline scanning.
-GPT-4o is called only when FinBERT returns ambiguous scores (0.4-0.6 range).
+Claude is called only when FinBERT returns ambiguous scores (0.4-0.6 range).
 Scores are cached for 5 minutes to avoid redundant API calls.
 """
 
@@ -9,13 +9,16 @@ import logging
 import time
 from typing import Dict, List, Optional, Tuple
 
-import openai
+import anthropic
 from alpaca.data.historical.news import NewsClient
 from alpaca.data.requests import NewsRequest
 
 import config
 
 logger = logging.getLogger(__name__)
+
+# Claude model for short numeric sentiment replies
+_CLAUDE_SENTIMENT_MODEL = "claude-3-5-sonnet-20241022"
 
 # Cache: symbol -> (score, timestamp)
 _score_cache: Dict[str, Tuple[float, float]] = {}
@@ -44,16 +47,16 @@ def _get_finbert_pipeline():
 
 
 class SentimentAnalyzer:
-    """Scores news sentiment for trading symbols using FinBERT + GPT-4o fallback."""
+    """Scores news sentiment for trading symbols using FinBERT + Claude fallback."""
 
     def __init__(self) -> None:
         self.news_client = NewsClient(
             api_key=config.ALPACA_KEY,
             secret_key=config.ALPACA_SECRET,
         )
-        self.openai_client: Optional[openai.OpenAI] = None
-        if config.OPENAI_KEY:
-            self.openai_client = openai.OpenAI(api_key=config.OPENAI_KEY)
+        self.anthropic_client: Optional[anthropic.Anthropic] = None
+        if config.ANTHROPIC_KEY:
+            self.anthropic_client = anthropic.Anthropic(api_key=config.ANTHROPIC_KEY)
 
     def _fetch_news(self, symbol: str, limit: int = 10) -> List[str]:
         """Fetch recent news headlines for a symbol from Alpaca News API."""
@@ -91,10 +94,10 @@ class SentimentAnalyzer:
             logger.error("FinBERT scoring failed: %s", e)
             return 0.5
 
-    def _score_gpt4o(self, headlines: List[str], symbol: str) -> float:
-        """GPT-4o fallback for ambiguous FinBERT scores (0.4-0.6 range)."""
-        if not self.openai_client:
-            logger.warning("OpenAI API key not set — skipping GPT-4o fallback")
+    def _score_claude(self, headlines: List[str], symbol: str) -> float:
+        """Claude (Anthropic) fallback for ambiguous FinBERT scores (0.4-0.6 range)."""
+        if not self.anthropic_client:
+            logger.warning("Anthropic API key not set — skipping Claude fallback")
             return 0.5
 
         combined = "\n".join(f"- {h}" for h in headlines)
@@ -106,28 +109,32 @@ class SentimentAnalyzer:
         )
 
         try:
-            response = self.openai_client.chat.completions.create(
-                model="gpt-4o",
-                messages=[{"role": "user", "content": prompt}],
+            message = self.anthropic_client.messages.create(
+                model=_CLAUDE_SENTIMENT_MODEL,
                 max_tokens=10,
                 temperature=0.0,
+                messages=[{"role": "user", "content": prompt}],
             )
-            text = response.choices[0].message.content.strip()
+            block = message.content[0]
+            if block.type != "text":
+                logger.error("Claude returned non-text block type: %s", block.type)
+                return 0.5
+            text = block.text.strip()
             score = float(text)
             score = max(0.0, min(1.0, score))
-            logger.info("GPT-4o sentiment for %s: %.2f", symbol, score)
+            logger.info("Claude sentiment for %s: %.2f", symbol, score)
             return score
         except (ValueError, TypeError) as e:
-            logger.error("GPT-4o returned non-numeric response: %s", e)
+            logger.error("Claude returned non-numeric response: %s", e)
             return 0.5
         except Exception as e:
-            logger.error("GPT-4o API call failed: %s", e)
+            logger.error("Claude API call failed: %s", e)
             return 0.5
 
     def get_sentiment(self, symbol: str) -> float:
         """Get sentiment score for a symbol (0=bearish, 0.5=neutral, 1=bullish).
 
-        Uses cache (5min TTL), FinBERT for fast scoring, GPT-4o for ambiguous results.
+        Uses cache (5min TTL), FinBERT for fast scoring, Claude for ambiguous results.
         """
         now = time.time()
 
@@ -149,10 +156,10 @@ class SentimentAnalyzer:
         score = self._score_finbert(headlines)
         logger.info("FinBERT sentiment for %s: %.2f", symbol, score)
 
-        # GPT-4o fallback for ambiguous scores
+        # Claude fallback for ambiguous scores
         if 0.4 <= score <= 0.6:
-            logger.info("FinBERT score ambiguous (%.2f) — calling GPT-4o", score)
-            score = self._score_gpt4o(headlines, symbol)
+            logger.info("FinBERT score ambiguous (%.2f) — calling Claude", score)
+            score = self._score_claude(headlines, symbol)
 
         # Cache result
         _score_cache[symbol] = (score, now)
