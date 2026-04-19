@@ -2,7 +2,7 @@ alpaca-py
 pandas-ta
 transformers
 torch
-openai
+anthropic
 apscheduler
 python-dotenv
 discord-webhook
