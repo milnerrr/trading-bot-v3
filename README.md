@@ -4,7 +4,7 @@ AI-driven intraday US equities trading bot — Phase 1.
 
 ## Stack
 - **Broker**: Alpaca Markets API (paper → live)
-- **Signals**: VWAP · EMA Cross · RSI · Volume · FinBERT/GPT-4o sentiment (4 of 5 required)
+- **Signals**: VWAP · EMA Cross · RSI · Volume · FinBERT/Claude sentiment (4 of 5 required)
 - **Risk**: PDT-compliant (≤3 day trades / rolling 5-day window), 3% daily loss kill switch, EOD flat close
 - **Alerts**: Discord webhook
 - **Logging**: SQLite trade journal
