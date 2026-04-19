@@ -26,7 +26,7 @@ pip install -r requirements.txt
 
 # 4. Configure environment
 cp .env.example .env
-# Edit .env with your Alpaca, OpenAI, and Discord credentials
+# Edit .env with your Alpaca, Claude, and Discord credentials
 
 # 5. Run in paper mode
 python main.py
