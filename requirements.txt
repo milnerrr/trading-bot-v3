@@ -7,7 +7,7 @@ apscheduler
 python-dotenv
 discord-webhook
 requests
-pandas
+pandas-ta-classic
 numpy
 pytest
 pytz

@@ -4,7 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-import pandas_ta as ta
+import pandas_ta_classic as ta
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
