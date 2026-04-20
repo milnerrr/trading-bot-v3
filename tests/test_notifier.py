@@ -4,13 +4,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import config
 from notifier import Notifier
 
 
 @pytest.fixture
 def notifier():
-    """Create a Notifier with a fake webhook URL."""
-    return Notifier(webhook_url="https://discord.com/api/webhooks/test/fake")
+    """Create a Notifier using DISCORD_WEBHOOK_URL from .env when set."""
+    url = config.DISCORD_URL or "https://discord.com/api/webhooks/test/fake"
+    return Notifier(webhook_url=url)
 
 
 def test_notify_entry(notifier):
@@ -113,3 +115,13 @@ def test_discord_failure_graceful(notifier):
 
         # Should log error but not raise
         notifier.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 2)
+
+
+@pytest.mark.skipif(
+    not config.DISCORD_URL,
+    reason="DISCORD_WEBHOOK_URL not set (copy .env.example to .env and fill in)",
+)
+def test_live_discord_webhook_from_env():
+    """Sends one real embed to the webhook from .env (no mock)."""
+    n = Notifier(webhook_url=config.DISCORD_URL)
+    n.notify_exit(symbol="TEST-BOT", pnl=0.0, reason="pytest: live Discord webhook check")
