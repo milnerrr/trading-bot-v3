@@ -36,5 +36,5 @@ python main.py
 The bot is hard-capped at **3 day trades per rolling 5-business-day window** to comply with FINRA's PDT rule (margin account under $25K). Update `MAX_DAY_TRADES_ROLLING_5_DAYS = 999` in `config.py` once account exceeds $25K USD or FINRA reform passes.
 
 ## Project Brief
-See `trading-bot-brief.md` for full spec. Hand it to Claude Code at session start:
-> *"Read `trading-bot-brief.md` fully before we start. This is the full project context."*
+See `trading-bot-brief-claude-updated.md` for full spec. Hand it to Claude Code at session start:
+> *"Read `trading-bot-brief-claude-updated.md` fully before we start. This is the full project context."*
