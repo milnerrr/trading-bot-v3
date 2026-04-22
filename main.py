@@ -11,8 +11,10 @@ Schedule (all times ET):
 """
 
 import logging
+import os
 import signal
 import sys
+from logging.handlers import RotatingFileHandler
 from typing import List
 
 import pytz
@@ -28,12 +30,14 @@ from position_manager import PositionManager
 from sentiment import SentimentAnalyzer
 from signal_engine import SignalEngine
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
+LOG_DIR = os.path.join(os.path.dirname(__file__), "data", "logs")
+BOT_LOG_FILE = os.path.join(LOG_DIR, "bot.log")
+ASSESSMENT_LOG_FILE = os.path.join(LOG_DIR, "assessments.log")
+
 logger = logging.getLogger(__name__)
+assessment_logger = logging.getLogger("bot.assessment")
 
 ET = pytz.timezone("US/Eastern")
 
@@ -49,6 +53,35 @@ sentiment_analyzer = SentimentAnalyzer()
 
 # Active watchlist (filtered during pre-market scan)
 active_symbols: List[str] = []
+
+
+def setup_logging() -> None:
+    """Configure console + rotating file logs for bot runtime and assessments."""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT)
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    root_logger.handlers = []
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+    root_logger.addHandler(console_handler)
+
+    bot_file_handler = RotatingFileHandler(
+        BOT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
+    )
+    bot_file_handler.setFormatter(formatter)
+    root_logger.addHandler(bot_file_handler)
+
+    assessment_logger.setLevel(logging.INFO)
+    assessment_logger.propagate = False
+    assessment_logger.handlers = []
+    assessment_file_handler = RotatingFileHandler(
+        ASSESSMENT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
+    )
+    assessment_file_handler.setFormatter(formatter)
+    assessment_logger.addHandler(assessment_file_handler)
 
 
 # ------------------------------------------------------------------
@@ -104,18 +137,135 @@ def evaluate_and_trade() -> None:
 
             # Fetch bars and evaluate signals
             df = signal_engine.fetch_bars(symbol, limit=100)
-            signal = signal_engine.evaluate_signals(df, sentiment_score)
+            if df is None:
+                reason = "No market bars returned"
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=0,
+                    short_count=0,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
+                    symbol, reason, sentiment_score,
+                )
+                continue
 
-            if signal is None or signal["direction"] is None:
+            signal = signal_engine.evaluate_signals(df, sentiment_score)
+            if signal is None:
+                reason = "Insufficient indicator data"
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=0,
+                    short_count=0,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
+                    symbol, reason, sentiment_score,
+                )
+                continue
+
+            long_count = sum(signal["long_signals"].values())
+            short_count = sum(signal["short_signals"].values())
+
+            if signal["direction"] is None:
+                reason = (
+                    f"No confluence reached (long={long_count}/5, short={short_count}/5, "
+                    f"required={config.SIGNAL_CONFLUENCE})"
+                )
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=long_count,
+                    short_count=short_count,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                    confidence=signal["confidence"],
+                    close=signal["close"],
+                    rsi=signal["rsi"],
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s direction=none confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
+                    symbol,
+                    reason,
+                    signal["confidence"],
+                    long_count,
+                    short_count,
+                    sentiment_score,
+                    signal["close"],
+                    signal["rsi"],
+                )
                 continue
 
             # Double-check can_trade before submitting
             if not position_manager.can_trade():
+                reason = "Trade blocked by kill switch or risk limits"
+                direction = signal["direction"]
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=long_count,
+                    short_count=short_count,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                    direction=direction,
+                    confidence=signal["confidence"],
+                    close=signal["close"],
+                    rsi=signal["rsi"],
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
+                    symbol,
+                    reason,
+                    direction,
+                    signal["confidence"],
+                    long_count,
+                    short_count,
+                    sentiment_score,
+                    signal["close"],
+                    signal["rsi"],
+                )
                 logger.info("Kill switch activated mid-loop — stopping")
                 break
 
             if position_manager.pdt_trades_remaining() <= 0:
+                reason = "PDT guard: 0 trades remaining"
                 logger.warning("PDT guard: 0 trades remaining — skipping %s", symbol)
+                direction = signal["direction"]
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=long_count,
+                    short_count=short_count,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                    direction=direction,
+                    confidence=signal["confidence"],
+                    close=signal["close"],
+                    rsi=signal["rsi"],
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
+                    symbol,
+                    reason,
+                    direction,
+                    signal["confidence"],
+                    long_count,
+                    short_count,
+                    sentiment_score,
+                    signal["close"],
+                    signal["rsi"],
+                )
                 break
 
             direction = signal["direction"]
@@ -134,6 +284,32 @@ def evaluate_and_trade() -> None:
             )
 
             if order is None:
+                reason = "Order submission failed"
+                notifier.notify_assessment(
+                    symbol=symbol,
+                    sentiment=sentiment_score,
+                    long_count=long_count,
+                    short_count=short_count,
+                    confluence_required=config.SIGNAL_CONFLUENCE,
+                    decision="skip",
+                    reason=reason,
+                    direction=direction,
+                    confidence=signal["confidence"],
+                    close=signal["close"],
+                    rsi=signal["rsi"],
+                )
+                assessment_logger.info(
+                    "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
+                    symbol,
+                    reason,
+                    direction,
+                    signal["confidence"],
+                    long_count,
+                    short_count,
+                    sentiment_score,
+                    signal["close"],
+                    signal["rsi"],
+                )
                 continue
 
             # Record position
@@ -166,6 +342,31 @@ def evaluate_and_trade() -> None:
                 stop=order["stop"],
                 target=order["target"],
                 pdt_remaining=position_manager.pdt_trades_remaining(),
+            )
+            notifier.notify_assessment(
+                symbol=symbol,
+                sentiment=sentiment_score,
+                long_count=long_count,
+                short_count=short_count,
+                confluence_required=config.SIGNAL_CONFLUENCE,
+                decision="buy",
+                reason="Confluence met and order submitted",
+                direction=direction,
+                confidence=signal["confidence"],
+                close=signal["close"],
+                rsi=signal["rsi"],
+            )
+            assessment_logger.info(
+                "symbol=%s decision=BUY reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
+                symbol,
+                "Confluence met and order submitted",
+                direction,
+                signal["confidence"],
+                long_count,
+                short_count,
+                sentiment_score,
+                signal["close"],
+                signal["rsi"],
             )
 
         except Exception as e:
@@ -237,6 +438,7 @@ def create_scheduler() -> BackgroundScheduler:
 
 def main() -> None:
     """Start the trading bot scheduler."""
+    setup_logging()
     logger.info("=" * 60)
     logger.info("AI Trading Bot starting — Mode: %s", config.MODE)
     logger.info("Watchlist: %s", config.WATCHLIST)
