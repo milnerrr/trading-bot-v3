@@ -15,17 +15,17 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "SPY", "QQQ"]
 
 # === RISK PARAMETERS ===
-CAPITAL_USD               = 3200
+CAPITAL_USD               = 1000
 MAX_POSITION_SIZE         = 0.05   # Max 5% of capital per trade
 MAX_DAILY_LOSS_PCT        = 0.03   # Kill switch: halt if day P&L hits -3%
-MAX_TRADES_PER_DAY        = 3      # Cap on round-trips per session (PDT-aware)
+MAX_TRADES_PER_DAY        = 5      # Cap on round-trips per session (PDT-aware)
 CONSECUTIVE_LOSS_LIMIT   = 3      # Pause 30 mins after 3 losses in a row
 EOD_CLOSE_BUFFER_MIN      = 15     # Close all positions 15 min before market close
 
 # === PDT GUARD (margin account under $25K) ===
 # Hard cap: max 3 day trades in any rolling 5-business-day window
 # Update to 999 when: (a) FINRA PDT reform passes SEC approval, OR (b) equity > $25,000 USD
-MAX_DAY_TRADES_ROLLING_5_DAYS = 3
+MAX_DAY_TRADES_ROLLING_5_DAYS = 999
 
 # === SIGNAL THRESHOLDS ===
 MIN_VOLUME_MULTIPLIER = 1.5
@@ -33,7 +33,7 @@ MIN_ATR              = 1.50
 RSI_LONG_MIN         = 55
 RSI_SHORT_MAX        = 45
 SENTIMENT_THRESHOLD  = 0.55
-SIGNAL_CONFLUENCE    = 4   # Raised to 4 due to PDT 3-trade cap — only best setups
+SIGNAL_CONFLUENCE    = 3   # Raised to 4 due to PDT 3-trade cap — only best setups
 
 # === ATR-BASED EXITS ===
 STOP_LOSS_ATR_MULT   = 1.0   # Stop = entry - 1.0x ATR
