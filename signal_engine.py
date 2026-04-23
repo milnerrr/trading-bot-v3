@@ -68,7 +68,7 @@ class SignalEngine:
             _debug_log(
                 run_id="pre-fix",
                 hypothesis_id="H1_H2",
-                location="signal_engine.py:fetch_bars:before_reset_index",
+                location="signal_engine.py:fetch_bars:before_normalize",
                 message="Fetched bars index state",
                 data={
                     "symbol": symbol,
@@ -79,20 +79,27 @@ class SignalEngine:
                 },
             )
             # endregion
-            df = df.reset_index()
-            df.columns = [c.lower() for c in df.columns]
+            df.columns = [str(c).lower() for c in df.columns]
+            # pandas_ta VWAP requires a sorted DatetimeIndex (RangeIndex -> to_period error).
+            if isinstance(df.index, pd.DatetimeIndex):
+                df = df.sort_index()
+            elif "timestamp" in df.columns:
+                df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+                df = df.sort_values("timestamp").set_index("timestamp", drop=True)
+            else:
+                logger.warning("Unexpected bars index for %s: %s", symbol, type(df.index).__name__)
+                return None
             # region agent log
             _debug_log(
                 run_id="pre-fix",
                 hypothesis_id="H1_H3",
-                location="signal_engine.py:fetch_bars:after_reset_index",
-                message="Bars dataframe after reset_index",
+                location="signal_engine.py:fetch_bars:after_normalize",
+                message="Bars dataframe normalized for indicators",
                 data={
                     "symbol": symbol,
                     "rows": len(df),
                     "index_type": type(df.index).__name__,
-                    "has_timestamp_column": "timestamp" in df.columns,
-                    "timestamp_dtype": str(df["timestamp"].dtype) if "timestamp" in df.columns else None,
+                    "index_is_monotonic": bool(getattr(df.index, "is_monotonic_increasing", False)),
                 },
             )
             # endregion
@@ -119,12 +126,52 @@ class SignalEngine:
                 },
             )
             # endregion
-            df["vwap"] = ta.vwap(df["high"], df["low"], df["close"], df["volume"])
-            df["ema9"] = ta.ema(df["close"], length=9)
-            df["ema21"] = ta.ema(df["close"], length=21)
-            df["rsi"] = ta.rsi(df["close"], length=14)
-            df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
-            df["vol_avg20"] = df["volume"].rolling(window=20).mean()
+            d = df.copy()
+            if isinstance(d.index, pd.DatetimeIndex):
+                if not d.index.is_monotonic_increasing:
+                    d = d.sort_index()
+            elif "timestamp" in d.columns:
+                d["timestamp"] = pd.to_datetime(d["timestamp"], utc=True)
+                d = d.sort_values("timestamp").set_index("timestamp", drop=True)
+            else:
+                # region agent log
+                _debug_log(
+                    run_id="pre-fix",
+                    hypothesis_id="H1",
+                    location="signal_engine.py:calculate_indicators:no_datetime",
+                    message="Cannot normalize index for indicators",
+                    data={
+                        "index_type": type(df.index).__name__,
+                        "columns": list(map(str, df.columns)),
+                    },
+                )
+                # endregion
+                logger.error(
+                    "Indicator calculation needs DatetimeIndex or a timestamp column; got index=%s",
+                    type(df.index).__name__,
+                )
+                return df
+
+            d["vwap"] = ta.vwap(d["high"], d["low"], d["close"], d["volume"])
+            d["ema9"] = ta.ema(d["close"], length=9)
+            d["ema21"] = ta.ema(d["close"], length=21)
+            d["rsi"] = ta.rsi(d["close"], length=14)
+            d["atr"] = ta.atr(d["high"], d["low"], d["close"], length=14)
+            d["vol_avg20"] = d["volume"].rolling(window=20).mean()
+            # region agent log
+            _debug_log(
+                run_id="post-fix",
+                hypothesis_id="H1",
+                location="signal_engine.py:calculate_indicators:success",
+                message="Indicator calc completed",
+                data={
+                    "rows": len(d),
+                    "index_type": type(d.index).__name__,
+                    "index_is_monotonic": bool(d.index.is_monotonic_increasing),
+                },
+            )
+            # endregion
+            return d
         except Exception as e:
             # region agent log
             _debug_log(
