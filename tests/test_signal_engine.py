@@ -107,6 +107,17 @@ def test_signal_has_required_keys(engine):
         assert key in signal, f"Missing key: {key}"
 
 
-def test_confluence_threshold():
-    """Verify SIGNAL_CONFLUENCE is used as the threshold."""
-    assert config.SIGNAL_CONFLUENCE == 4  # Per brief: raised to 4
+def test_confluence_threshold(engine, monkeypatch):
+    """Verify evaluate_signals uses config.SIGNAL_CONFLUENCE dynamically."""
+    df = _make_bars(60, base_price=100.0, trend="up")
+    df.loc[df.index[-1], "volume"] = df["volume"].mean() * 3
+
+    # With default threshold, trend should usually trigger a long direction.
+    baseline = engine.evaluate_signals(df, sentiment_score=0.8)
+    assert baseline is not None
+
+    # Raise threshold above available signals and verify direction no longer triggers.
+    monkeypatch.setattr(config, "SIGNAL_CONFLUENCE", 6)
+    stricter = engine.evaluate_signals(df, sentiment_score=0.8)
+    assert stricter is not None
+    assert stricter["direction"] is None
