@@ -14,6 +14,8 @@ import logging
 import os
 import signal
 import sys
+import time
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from typing import List
 
@@ -54,6 +56,9 @@ sentiment_analyzer = SentimentAnalyzer()
 # Active watchlist (filtered during pre-market scan)
 active_symbols: List[str] = []
 
+# Throttle "no active symbols" INFO spam when watchlist stays empty all day.
+_last_empty_active_log_ts: float = 0.0
+
 
 def setup_logging() -> None:
     """Configure console + rotating file logs for bot runtime and assessments."""
@@ -84,6 +89,45 @@ def setup_logging() -> None:
     assessment_logger.addHandler(assessment_file_handler)
 
 
+def ensure_assessment_logging() -> None:
+    """Attach assessments.log handler if missing (e.g. manual evaluate_and_trade in a -c one-liner)."""
+    if assessment_logger.handlers:
+        return
+    os.makedirs(LOG_DIR, exist_ok=True)
+    formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT)
+    assessment_logger.setLevel(logging.INFO)
+    assessment_logger.propagate = False
+    fh = RotatingFileHandler(
+        ASSESSMENT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
+    )
+    fh.setFormatter(formatter)
+    assessment_logger.addHandler(fh)
+
+
+def _qualified_symbols_from_premarket_scan() -> List[str]:
+    """Symbols passing ATR pre-market filter (no daily reset)."""
+    return signal_engine.premarket_scan(config.WATCHLIST)
+
+
+def catch_up_active_symbols_if_empty() -> None:
+    """If the process starts after 08:00 ET, the cron pre-market job was missed — scan without daily reset."""
+    global active_symbols
+    if active_symbols:
+        return
+    now_et = datetime.now(ET)
+    if now_et.weekday() >= 5:
+        return
+    minutes = now_et.hour * 60 + now_et.minute
+    if minutes < 8 * 60 or minutes >= 16 * 60:
+        return
+    logger.info(
+        "Catch-up: active_symbols empty after startup — running watchlist scan "
+        "(mid-session; not resetting daily state)"
+    )
+    active_symbols = _qualified_symbols_from_premarket_scan()
+    logger.info("Active symbols after catch-up scan: %s", active_symbols)
+
+
 # ------------------------------------------------------------------
 # Scheduled jobs
 # ------------------------------------------------------------------
@@ -94,7 +138,7 @@ def premarket_scan() -> None:
     global active_symbols
     logger.info("=== Pre-market scan starting ===")
     position_manager.reset_daily_state()
-    active_symbols = signal_engine.premarket_scan(config.WATCHLIST)
+    active_symbols = _qualified_symbols_from_premarket_scan()
     logger.info("Active symbols for today: %s", active_symbols)
 
 
@@ -118,11 +162,20 @@ def sync_and_check() -> None:
 
 def evaluate_and_trade() -> None:
     """Every 5min — Calculate indicators, evaluate signals, enter trades."""
+    global _last_empty_active_log_ts
+    ensure_assessment_logging()
     if not active_symbols:
-        logger.debug("No active symbols — skipping evaluation")
+        now_ts = time.time()
+        if now_ts - _last_empty_active_log_ts >= 3600:
+            logger.info(
+                "No active symbols — skipping evaluation "
+                "(08:00 ET pre-market returned none, or process started before catch-up window)"
+            )
+            _last_empty_active_log_ts = now_ts
         return
 
-    if not position_manager.can_trade():
+    can = position_manager.can_trade()
+    if not can:
         logger.info("Cannot trade — kill switch or limit active")
         return
 
@@ -452,6 +505,8 @@ def main() -> None:
     logger.info("Scheduler started — jobs registered:")
     for job in scheduler.get_jobs():
         logger.info("  %s: %s", job.name, job.trigger)
+
+    catch_up_active_symbols_if_empty()
 
     # Graceful shutdown
     def shutdown(signum, frame):
