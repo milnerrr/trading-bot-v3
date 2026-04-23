@@ -1,6 +1,7 @@
 """Technical indicator logic — VWAP, EMA, RSI, ATR, Volume confluence model."""
 
 import logging
+import json
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -12,6 +13,31 @@ from alpaca.data.timeframe import TimeFrame
 import config
 
 logger = logging.getLogger(__name__)
+DEBUG_LOG_PATH = "/Users/milnerr/Library/Mobile Documents/com~apple~CloudDocs/Coding/trading-bot-v3/.cursor/debug-08dfdc.log"
+DEBUG_SESSION_ID = "08dfdc"
+
+
+def _debug_log(run_id: str, hypothesis_id: str, location: str, message: str, data: Dict[str, Any]) -> None:
+    # region agent log
+    try:
+        with open(DEBUG_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "sessionId": DEBUG_SESSION_ID,
+                        "runId": run_id,
+                        "hypothesisId": hypothesis_id,
+                        "location": location,
+                        "message": message,
+                        "data": data,
+                        "timestamp": int(pd.Timestamp.utcnow().timestamp() * 1000),
+                    }
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+    # endregion
 
 
 class SignalEngine:
@@ -38,8 +64,38 @@ class SignalEngine:
                 return None
             if isinstance(df.index, pd.MultiIndex):
                 df = df.droplevel("symbol")
+            # region agent log
+            _debug_log(
+                run_id="pre-fix",
+                hypothesis_id="H1_H2",
+                location="signal_engine.py:fetch_bars:before_reset_index",
+                message="Fetched bars index state",
+                data={
+                    "symbol": symbol,
+                    "rows": len(df),
+                    "index_type": type(df.index).__name__,
+                    "index_name": str(df.index.name),
+                    "columns": list(map(str, df.columns)),
+                },
+            )
+            # endregion
             df = df.reset_index()
             df.columns = [c.lower() for c in df.columns]
+            # region agent log
+            _debug_log(
+                run_id="pre-fix",
+                hypothesis_id="H1_H3",
+                location="signal_engine.py:fetch_bars:after_reset_index",
+                message="Bars dataframe after reset_index",
+                data={
+                    "symbol": symbol,
+                    "rows": len(df),
+                    "index_type": type(df.index).__name__,
+                    "has_timestamp_column": "timestamp" in df.columns,
+                    "timestamp_dtype": str(df["timestamp"].dtype) if "timestamp" in df.columns else None,
+                },
+            )
+            # endregion
             return df
         except Exception as e:
             logger.error("Failed to fetch bars for %s: %s", symbol, e)
@@ -48,6 +104,21 @@ class SignalEngine:
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         """Add VWAP, EMA(9), EMA(21), RSI(14), ATR(14), and 20-bar volume average."""
         try:
+            # region agent log
+            _debug_log(
+                run_id="pre-fix",
+                hypothesis_id="H1_H2_H4",
+                location="signal_engine.py:calculate_indicators:entry",
+                message="Indicator calc input frame",
+                data={
+                    "rows": len(df),
+                    "index_type": type(df.index).__name__,
+                    "index_name": str(df.index.name),
+                    "has_timestamp_column": "timestamp" in df.columns,
+                    "timestamp_dtype": str(df["timestamp"].dtype) if "timestamp" in df.columns else None,
+                },
+            )
+            # endregion
             df["vwap"] = ta.vwap(df["high"], df["low"], df["close"], df["volume"])
             df["ema9"] = ta.ema(df["close"], length=9)
             df["ema21"] = ta.ema(df["close"], length=21)
@@ -55,6 +126,23 @@ class SignalEngine:
             df["atr"] = ta.atr(df["high"], df["low"], df["close"], length=14)
             df["vol_avg20"] = df["volume"].rolling(window=20).mean()
         except Exception as e:
+            # region agent log
+            _debug_log(
+                run_id="pre-fix",
+                hypothesis_id="H1_H2_H4_H5",
+                location="signal_engine.py:calculate_indicators:exception",
+                message="Indicator calc exception",
+                data={
+                    "error_type": type(e).__name__,
+                    "error": str(e),
+                    "index_type": type(df.index).__name__,
+                    "index_name": str(df.index.name),
+                    "has_timestamp_column": "timestamp" in df.columns,
+                    "timestamp_dtype": str(df["timestamp"].dtype) if "timestamp" in df.columns else None,
+                    "columns": list(map(str, df.columns)),
+                },
+            )
+            # endregion
             logger.error("Indicator calculation failed: %s", e)
         return df
 
