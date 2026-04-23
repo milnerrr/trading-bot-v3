@@ -152,6 +152,10 @@ class SignalEngine:
                 )
                 return df
 
+            # VWAP uses Period conversion internally; tz-aware indexes emit UserWarning.
+            if isinstance(d.index, pd.DatetimeIndex) and d.index.tz is not None:
+                d.index = d.index.tz_convert("UTC").tz_localize(None)
+
             d["vwap"] = ta.vwap(d["high"], d["low"], d["close"], d["volume"])
             d["ema9"] = ta.ema(d["close"], length=9)
             d["ema21"] = ta.ema(d["close"], length=21)
@@ -161,13 +165,18 @@ class SignalEngine:
             # region agent log
             _debug_log(
                 run_id="post-fix",
-                hypothesis_id="H1",
+                hypothesis_id="H1_H_tz",
                 location="signal_engine.py:calculate_indicators:success",
                 message="Indicator calc completed",
                 data={
                     "rows": len(d),
                     "index_type": type(d.index).__name__,
                     "index_is_monotonic": bool(d.index.is_monotonic_increasing),
+                    "index_tz_after_vwap_prep": (
+                        None
+                        if not isinstance(d.index, pd.DatetimeIndex)
+                        else (str(d.index.tz) if d.index.tz is not None else "naive")
+                    ),
                 },
             )
             # endregion
