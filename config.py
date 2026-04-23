@@ -33,7 +33,7 @@ MIN_ATR              = 1.50
 RSI_LONG_MIN         = 55
 RSI_SHORT_MAX        = 45
 SENTIMENT_THRESHOLD  = 0.55
-SIGNAL_CONFLUENCE    = 3   # Raised to 4 due to PDT 3-trade cap — only best setups
+SIGNAL_CONFLUENCE    = 4   # Raised to 4 due to PDT 3-trade cap — only best setups
 
 # === ATR-BASED EXITS ===
 STOP_LOSS_ATR_MULT   = 1.0   # Stop = entry - 1.0x ATR
