@@ -174,9 +174,10 @@ class SignalEngine:
         return signal
 
     def premarket_scan(self, watchlist: List[str]) -> List[str]:
-        """Filter watchlist by minimum ATR and volume activity.
+        """Return symbols whose latest ATR meets ``config.MIN_ATR`` over recent bars.
 
-        Returns symbols that meet ATR threshold.
+        The live scheduler evaluates ``config.WATCHLIST`` every five minutes without
+        this filter; this method remains for ad-hoc scripts or tooling.
         """
         qualified: List[str] = []
         for symbol in watchlist:

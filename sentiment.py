@@ -17,6 +17,22 @@ import config
 
 logger = logging.getLogger(__name__)
 
+
+def _news_articles_from_response(news: object) -> List[object]:
+    """Normalize alpaca-py NewsSet (and similar) to a list of article objects with .headline."""
+    if news is None:
+        return []
+    articles = getattr(news, "news", None)
+    if articles is not None:
+        return list(articles)
+    data = getattr(news, "data", None)
+    if isinstance(data, dict):
+        inner = data.get("news")
+        if inner is not None:
+            return list(inner)
+    return []
+
+
 # Claude model for short numeric sentiment replies
 _CLAUDE_SENTIMENT_MODEL = "claude-3-5-sonnet-20241022"
 
@@ -63,7 +79,12 @@ class SentimentAnalyzer:
         try:
             request = NewsRequest(symbols=symbol, limit=limit)
             news = self.news_client.get_news(request)
-            headlines = [article.headline for article in news.news if article.headline]
+            articles = _news_articles_from_response(news)
+            headlines = [
+                str(article.headline).strip()
+                for article in articles
+                if getattr(article, "headline", None)
+            ]
             logger.info("Fetched %d headlines for %s", len(headlines), symbol)
             return headlines
         except Exception as e:

@@ -138,6 +138,36 @@ def test_no_webhook_url():
         decision="skip",
         reason="No confluence reached",
     )
+    n.notify_active_symbols([], ["TSLA", "NVDA"])
+    n.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=3)
+
+
+def test_notify_active_symbols(notifier):
+    """notify_active_symbols should send an embed with active list and watchlist."""
+    with patch("notifier.DiscordWebhook") as MockWebhook:
+        mock_instance = MockWebhook.return_value
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_instance.execute.return_value = mock_response
+
+        notifier.notify_active_symbols(
+            ["TSLA", "NVDA"],
+            ["TSLA", "NVDA", "AMD"],
+            scan_label="Pre-market scan (08:00 ET)",
+        )
+        mock_instance.add_embed.assert_called_once()
+
+
+def test_notify_market_open(notifier):
+    """notify_market_open should send a green session embed."""
+    with patch("notifier.DiscordWebhook") as MockWebhook:
+        mock_instance = MockWebhook.return_value
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_instance.execute.return_value = mock_response
+
+        notifier.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=2)
+        mock_instance.add_embed.assert_called_once()
 
 
 def test_discord_failure_graceful(notifier):

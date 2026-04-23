@@ -1,7 +1,7 @@
 """Discord webhook alerts — rich embeds for trade events, kill switches, and EOD summaries."""
 
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from discord_webhook import DiscordEmbed, DiscordWebhook
 
@@ -95,6 +95,55 @@ class Notifier:
             "Notified assessment: %s decision=%s direction=%s confluence=%d/%d reason=%s",
             symbol, normalized_decision, direction or "none", confidence, confluence_required, reason,
         )
+
+    def notify_active_symbols(
+        self,
+        active: List[str],
+        watchlist: List[str],
+        *,
+        scan_label: str = "Pre-market scan",
+    ) -> None:
+        """Discord alert listing symbols evaluated on each 5-minute cycle (typically full watchlist)."""
+        embed = DiscordEmbed(
+            title=f"📋 {scan_label}",
+            description=(
+                "Each symbol below is assessed every 5 minutes for confluence and trade eligibility "
+                "(subject to risk gates, positions already held, etc.)."
+            ),
+            color="3498db",
+        )
+        eval_str = ", ".join(active) if active else "*Empty — check config.WATCHLIST.*"
+        watch_str = ", ".join(watchlist) if watchlist else "(empty watchlist)"
+        embed.add_embed_field(name="Evaluated each 5 minutes", value=eval_str, inline=False)
+        embed.add_embed_field(name="Configured watchlist", value=watch_str, inline=False)
+        embed.add_embed_field(name="Symbol count", value=str(len(active)), inline=True)
+        embed.set_footer(text=f"Mode: {config.MODE} | Confluence ≥{config.SIGNAL_CONFLUENCE}/5 to enter")
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info(
+            "Notified evaluation universe (%s): %s",
+            scan_label, active if active else "[]",
+        )
+
+    def notify_market_open(
+        self,
+        mode: str,
+        capital_usd: int,
+        pdt_remaining: int,
+    ) -> None:
+        """Discord alert when the regular session opens (09:30 ET)."""
+        embed = DiscordEmbed(
+            title="🔔 US market open",
+            description="Regular session started — signal evaluation is active on its schedule.",
+            color="2ecc71",
+        )
+        embed.add_embed_field(name="Mode", value=mode.upper(), inline=True)
+        embed.add_embed_field(name="Capital", value=f"${capital_usd:,}", inline=True)
+        embed.add_embed_field(name="PDT remaining", value=str(pdt_remaining), inline=True)
+        embed.set_footer(text=f"Confluence required: {config.SIGNAL_CONFLUENCE} of 5")
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info("Notified market open (Discord)")
 
     def notify_exit(self, symbol: str, pnl: float, reason: str) -> None:
         """Alert on position closed."""
