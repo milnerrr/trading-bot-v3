@@ -1,5 +1,6 @@
 import os
 from dotenv import load_dotenv
+
 load_dotenv()
 
 MODE = os.getenv("TRADING_MODE", "paper")  # "paper" or "live"
@@ -9,6 +10,8 @@ ALPACA_SECRET = os.getenv("ALPACA_PAPER_SECRET") if MODE == "paper" else os.gete
 BASE_URL      = "https://paper-api.alpaca.markets" if MODE == "paper" else "https://api.alpaca.markets"
 
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY")
+# FinBERT ambiguous-score fallback; 3.5 Sonnet ids are retired — use a current model id
+ANTHROPIC_SENTIMENT_MODEL = (os.getenv("ANTHROPIC_SENTIMENT_MODEL") or "claude-sonnet-4-6").strip()
 DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 
 # Hugging Face — read token for public models; improves Hub rate limits (FinBERT download/cache)

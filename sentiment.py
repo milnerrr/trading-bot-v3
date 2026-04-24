@@ -38,9 +38,6 @@ def _news_articles_from_response(news: object) -> List[object]:
     return []
 
 
-# Claude model for short numeric sentiment replies
-_CLAUDE_SENTIMENT_MODEL = "claude-3-5-sonnet-20241022"
-
 # Cache: symbol -> (score, timestamp)
 _score_cache: Dict[str, Tuple[float, float]] = {}
 CACHE_TTL_SECONDS = 300  # 5 minutes
@@ -136,7 +133,7 @@ class SentimentAnalyzer:
 
         try:
             message = self.anthropic_client.messages.create(
-                model=_CLAUDE_SENTIMENT_MODEL,
+                model=config.ANTHROPIC_SENTIMENT_MODEL,
                 max_tokens=10,
                 temperature=0.0,
                 messages=[{"role": "user", "content": prompt}],
