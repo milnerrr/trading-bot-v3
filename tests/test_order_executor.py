@@ -49,6 +49,7 @@ def test_submit_bracket_order_market_closed(executor):
         symbol="TSLA", side="long", price=250.0, atr=5.0,
     )
     assert result is None
+    assert executor.last_order_skip_reason == "Market closed (order not sent)"
 
 
 def test_submit_bracket_order_long(executor):
@@ -119,10 +120,12 @@ def test_submit_bracket_order_insufficient_buying_power(executor):
     mock_account.buying_power = "1"  # Very low
     executor.client.get_account.return_value = mock_account
 
+    # Price must allow qty>0 (e.g. $10 -> 16 shares) so we hit buying power, not position 0
     result = executor.submit_bracket_order(
-        symbol="TSLA", side="long", price=250.0, atr=5.0,
+        symbol="TSLA", side="long", price=10.0, atr=0.5,
     )
     assert result is None
+    assert executor.last_order_skip_reason == "Insufficient buying power"
 
 
 def test_cancel_all_orders(executor):

@@ -306,7 +306,7 @@ def evaluate_and_trade() -> None:
             )
 
             if order is None:
-                reason = "Order submission failed"
+                reason = executor.last_order_skip_reason or "Order submission failed"
                 notifier.notify_assessment(
                     symbol=symbol,
                     sentiment=sentiment_score,

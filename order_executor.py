@@ -25,6 +25,13 @@ class OrderExecutor:
             secret_key=config.ALPACA_SECRET,
             paper=config.MODE == "paper",
         )
+        # Set on submit_bracket_order return None; cleared at start of each submit
+        self._last_order_skip_reason: Optional[str] = None
+
+    @property
+    def last_order_skip_reason(self) -> Optional[str]:
+        """When submit_bracket_order returns None, explains why (else None)."""
+        return self._last_order_skip_reason
 
     def _get_account(self) -> Optional[Any]:
         """Fetch the current Alpaca account."""
@@ -67,24 +74,30 @@ class OrderExecutor:
         Returns:
             Dict with order details or None on failure.
         """
+        self._last_order_skip_reason = None
+
         # Pre-flight: market open check
         if not self._is_market_open():
+            self._last_order_skip_reason = "Market closed (order not sent)"
             logger.warning("Market is closed — order for %s not submitted", symbol)
             return None
 
         # Pre-flight: buying power check
         account = self._get_account()
         if account is None:
+            self._last_order_skip_reason = "Could not load Alpaca account"
             return None
 
         buying_power = float(account.buying_power)
         qty = self._calculate_position_size(price)
         if qty <= 0:
+            self._last_order_skip_reason = "Position size 0 (capital/price in config)"
             logger.warning("Position size 0 for %s @ %.2f — skipping", symbol, price)
             return None
 
         order_cost = qty * price
         if order_cost > buying_power:
+            self._last_order_skip_reason = "Insufficient buying power"
             logger.warning(
                 "Insufficient buying power for %s: need $%.2f, have $%.2f",
                 symbol, order_cost, buying_power,
@@ -131,6 +144,7 @@ class OrderExecutor:
                 "status": str(order.status),
             }
         except Exception as e:
+            self._last_order_skip_reason = f"Alpaca order error: {type(e).__name__}"
             logger.error("Failed to submit bracket order for %s: %s", symbol, e)
             return None
 
