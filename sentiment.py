@@ -6,6 +6,7 @@ Scores are cached for 5 minutes to avoid redundant API calls.
 """
 
 import logging
+import os
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -14,6 +15,10 @@ from alpaca.data.historical.news import NewsClient
 from alpaca.data.requests import NewsRequest
 
 import config
+
+# Set before any Hugging Face Hub / transformers download (authenticated rate limits)
+if config.HF_TOKEN:
+    os.environ["HF_TOKEN"] = config.HF_TOKEN
 
 logger = logging.getLogger(__name__)
 

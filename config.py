@@ -11,6 +11,9 @@ BASE_URL      = "https://paper-api.alpaca.markets" if MODE == "paper" else "http
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY")
 DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 
+# Hugging Face — read token for public models; improves Hub rate limits (FinBERT download/cache)
+HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
+
 # === INSTRUMENT UNIVERSE ===
 WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "SPY", "QQQ"]
 
