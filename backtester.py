@@ -6,11 +6,13 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
+from alpaca.data.historical.news import NewsClient
+from alpaca.data.requests import NewsRequest, StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 
 import config
 from signal_engine import SignalEngine
+from sentiment import SentimentAnalyzer, _news_articles_from_response
 from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,11 @@ class Backtester:
             api_key=config.ALPACA_DATA_KEY,
             secret_key=config.ALPACA_DATA_SECRET,
         )
+        self.news_client = NewsClient(
+            api_key=config.ALPACA_KEY,
+            secret_key=config.ALPACA_SECRET,
+        )
+        self.sentiment = SentimentAnalyzer()
         self.signal_engine = SignalEngine()
         self.trades: List[BacktestTrade] = []
 
@@ -120,6 +127,110 @@ class Backtester:
             logger.error("Failed to download bars for %s: %s", symbol, e)
             return None
 
+    def _normalize_bar_timestamps(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Ensure bars have a UTC timestamp column for deterministic replay."""
+        out = df.copy()
+        if "timestamp" in out.columns:
+            out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True)
+            return out
+        if isinstance(out.index, pd.DatetimeIndex):
+            out = out.reset_index()
+            if "timestamp" not in out.columns:
+                out = out.rename(columns={out.columns[0]: "timestamp"})
+            out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True)
+            return out
+        # Last-resort fallback; this should not normally happen.
+        out = out.reset_index().rename(columns={out.columns[0]: "timestamp"})
+        out["timestamp"] = pd.to_datetime(out["timestamp"], utc=True, errors="coerce")
+        return out
+
+    @staticmethod
+    def _extract_next_page_token(news_obj: object) -> Optional[str]:
+        token = getattr(news_obj, "next_page_token", None)
+        if token:
+            return str(token)
+        data = getattr(news_obj, "data", None)
+        if isinstance(data, dict):
+            token = data.get("next_page_token")
+            if token:
+                return str(token)
+        return None
+
+    def _download_historical_news_sentiment(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> pd.DataFrame:
+        """Fetch all historical news in [start, end] and score each headline with FinBERT."""
+        rows: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+        seen_tokens = set()
+
+        while True:
+            req_kwargs: Dict[str, Any] = {
+                "symbols": symbol,
+                "start": start,
+                "end": end,
+                "limit": 50,
+            }
+            if page_token:
+                req_kwargs["page_token"] = page_token
+            request = NewsRequest(**req_kwargs)
+            news = self.news_client.get_news(request)
+            articles = _news_articles_from_response(news)
+            if not articles:
+                break
+
+            for article in articles:
+                headline = str(getattr(article, "headline", "") or "").strip()
+                created_at = getattr(article, "created_at", None)
+                if not headline or created_at is None:
+                    continue
+                score = self.sentiment._score_finbert([headline])
+                ts = pd.to_datetime(created_at, utc=True, errors="coerce")
+                if pd.isna(ts):
+                    continue
+                rows.append({"timestamp": ts, "sentiment_score": float(score)})
+
+            page_token = self._extract_next_page_token(news)
+            if not page_token or page_token in seen_tokens:
+                break
+            seen_tokens.add(page_token)
+
+        if not rows:
+            return pd.DataFrame(columns=["timestamp", "sentiment_score"])
+
+        news_df = pd.DataFrame(rows)
+        news_df = news_df.sort_values("timestamp")
+        return news_df
+
+    def _align_news_sentiment_to_bars(
+        self,
+        bars_df: pd.DataFrame,
+        news_df: pd.DataFrame,
+        fallback_score: float,
+    ) -> pd.Series:
+        """Align news sentiment to bars using backward as-of merge (no lookahead bias)."""
+        if news_df.empty:
+            return pd.Series([fallback_score] * len(bars_df), index=bars_df.index, dtype=float)
+
+        # Average sentiment for all news published in the same minute.
+        bucketed = (
+            news_df.assign(news_minute=news_df["timestamp"].dt.floor("min"))
+            .groupby("news_minute", as_index=False)["sentiment_score"]
+            .mean()
+            .rename(columns={"news_minute": "timestamp"})
+            .sort_values("timestamp")
+        )
+
+        bars_ts = bars_df[["timestamp"]].copy().sort_values("timestamp")
+        aligned = pd.merge_asof(
+            bars_ts,
+            bucketed,
+            on="timestamp",
+            direction="backward",
+            allow_exact_matches=True,
+        )
+        return aligned["sentiment_score"].fillna(fallback_score).astype(float)
+
     def run(
         self,
         symbol: str,
@@ -146,6 +257,26 @@ class Backtester:
             return {"error": "Insufficient data"}
 
         df = self.signal_engine.calculate_indicators(df)
+        df = self._normalize_bar_timestamps(df)
+        df = df.sort_values("timestamp").reset_index(drop=True)
+
+        try:
+            news_df = self._download_historical_news_sentiment(symbol, start, end)
+            sentiment_by_bar = self._align_news_sentiment_to_bars(df, news_df, sentiment_score)
+            logger.info(
+                "Historical news loaded for %s: %d articles across %d bars",
+                symbol,
+                len(news_df),
+                len(df),
+            )
+        except Exception as e:
+            logger.warning(
+                "Historical news sentiment failed for %s (%s). Falling back to fixed score %.2f.",
+                symbol,
+                e,
+                sentiment_score,
+            )
+            sentiment_by_bar = pd.Series([sentiment_score] * len(df), index=df.index, dtype=float)
 
         trades: List[BacktestTrade] = []
         open_trade: Optional[BacktestTrade] = None
@@ -188,7 +319,11 @@ class Backtester:
 
             # Evaluate signal using preceding bars
             window = df.iloc[max(0, i - 99):i + 1].copy()
-            signal = self.signal_engine.evaluate_signals(window, sentiment_score, symbol=symbol)
+            signal = self.signal_engine.evaluate_signals(
+                window,
+                float(sentiment_by_bar.iloc[i]),
+                symbol=symbol,
+            )
 
             if signal is None or signal["direction"] is None:
                 continue
