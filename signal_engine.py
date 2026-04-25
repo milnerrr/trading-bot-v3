@@ -91,7 +91,7 @@ class SignalEngine:
         return df
 
     def evaluate_signals(
-        self, df: pd.DataFrame, sentiment_score: float
+        self, df: pd.DataFrame, sentiment_score: float, symbol: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Evaluate confluence model on the latest bar.
 
@@ -124,12 +124,19 @@ class SignalEngine:
         if pd.isna(rsi) or pd.isna(ema9) or pd.isna(ema21) or pd.isna(vol_avg):
             return None
 
+        rsi_long_min = float(config.get_config_value(symbol, "rsi_long_min"))
+        rsi_short_max = float(config.get_config_value(symbol, "rsi_short_max"))
+        volume_multiplier = float(config.get_config_value(symbol, "volume_multiplier"))
+        sentiment_threshold = float(config.get_config_value(symbol, "sentiment_threshold"))
+        confluence_required = config.get_signal_confluence(symbol)
+        trade_directions = set(config.get_allowed_trade_directions(symbol))
+
         # Long signals
         long_vwap = close > vwap
         long_ema = ema9 > ema21
-        long_rsi = rsi > config.RSI_LONG_MIN
-        long_volume = volume > config.MIN_VOLUME_MULTIPLIER * vol_avg
-        long_sentiment = sentiment_score > config.SENTIMENT_THRESHOLD
+        long_rsi = rsi > rsi_long_min
+        long_volume = volume > volume_multiplier * vol_avg
+        long_sentiment = sentiment_score > sentiment_threshold
 
         long_signals = [long_vwap, long_ema, long_rsi, long_volume, long_sentiment]
         long_count = sum(long_signals)
@@ -137,9 +144,9 @@ class SignalEngine:
         # Short signals
         short_vwap = close < vwap
         short_ema = ema9 < ema21
-        short_rsi = rsi < config.RSI_SHORT_MAX
-        short_volume = volume > config.MIN_VOLUME_MULTIPLIER * vol_avg
-        short_sentiment = sentiment_score < (1 - config.SENTIMENT_THRESHOLD)
+        short_rsi = rsi < rsi_short_max
+        short_volume = volume > volume_multiplier * vol_avg
+        short_sentiment = sentiment_score < (1 - sentiment_threshold)
 
         short_signals = [short_vwap, short_ema, short_rsi, short_volume, short_sentiment]
         short_count = sum(short_signals)
@@ -174,10 +181,10 @@ class SignalEngine:
             },
         }
 
-        if long_count >= config.SIGNAL_CONFLUENCE:
+        if "long" in trade_directions and long_count >= confluence_required:
             signal["direction"] = "long"
             signal["confidence"] = long_count
-        elif short_count >= config.SIGNAL_CONFLUENCE:
+        elif "short" in trade_directions and short_count >= confluence_required:
             signal["direction"] = "short"
             signal["confidence"] = short_count
         else:
@@ -234,7 +241,8 @@ class SignalEngine:
                 df = self.calculate_indicators(df)
                 latest = df.iloc[-1]
                 atr = latest.get("atr", 0)
-                if pd.notna(atr) and atr >= config.MIN_ATR:
+                min_atr = config.get_min_atr(symbol)
+                if pd.notna(atr) and atr >= min_atr:
                     qualified.append(symbol)
                     logger.info(
                         "Pre-market: %s qualifies — ATR=%.2f", symbol, atr
@@ -242,7 +250,7 @@ class SignalEngine:
                 else:
                     logger.info(
                         "Pre-market: %s filtered out — ATR=%.2f (min=%.2f)",
-                        symbol, atr if pd.notna(atr) else 0, config.MIN_ATR,
+                        symbol, atr if pd.notna(atr) else 0, min_atr,
                     )
             except Exception as e:
                 logger.error("Pre-market scan error for %s: %s", symbol, e)

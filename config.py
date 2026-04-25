@@ -1,5 +1,5 @@
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 from alpaca.data.enums import DataFeed
@@ -43,6 +43,157 @@ HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 # === INSTRUMENT UNIVERSE ===
 WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
+# === PER-TICKER STRATEGY SETTINGS ===
+# Keys in each ticker config map to:
+# - stop_atr_mult / target_atr_mult: ATR-based bracket exit multipliers
+# - rsi_long_min / rsi_short_max: RSI filters
+# - sentiment_threshold: long threshold (short uses 1-threshold)
+# - min_atr: minimum ATR required to trade
+# - volume_multiplier: minimum volume vs rolling average
+# - position_size_pct: fraction of CAPITAL_USD to deploy
+# - signal_confluence: minimum passing signals out of 5
+# - trade_directions: allowed directions for this symbol
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "stop_atr_mult": 1.0,
+    "target_atr_mult": 2.0,
+    "rsi_long_min": 58,
+    "rsi_short_max": 42,
+    "sentiment_threshold": 0.65,
+    "min_atr": 2.00,
+    "volume_multiplier": 1.5,
+    "position_size_pct": 0.10,
+    "signal_confluence": 4,
+    "trade_directions": ["long", "short"],
+}
+
+TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
+    "QQQ": {
+        "stop_atr_mult": 0.8,
+        "target_atr_mult": 2.0,
+        "rsi_long_min": 55,
+        "rsi_short_max": 45,
+        "sentiment_threshold": 0.60,
+        "min_atr": 0.80,
+        "volume_multiplier": 1.5,
+        "position_size_pct": 0.15,
+        "signal_confluence": 3,
+        "trade_directions": ["long", "short"],
+    },
+    "AMZN": {
+        "stop_atr_mult": 1.0,
+        "target_atr_mult": 2.0,
+        "rsi_long_min": 57,
+        "rsi_short_max": 43,
+        "sentiment_threshold": 0.65,
+        "min_atr": 2.00,
+        "volume_multiplier": 1.5,
+        "position_size_pct": 0.12,
+        "signal_confluence": 4,
+        "trade_directions": ["long", "short"],
+    },
+    "TSLA": {
+        "stop_atr_mult": 1.5,
+        "target_atr_mult": 3.0,
+        "rsi_long_min": 65,
+        "rsi_short_max": 38,
+        "sentiment_threshold": 0.75,
+        "min_atr": 3.00,
+        "volume_multiplier": 2.0,
+        "position_size_pct": 0.07,
+        "signal_confluence": 5,
+        "trade_directions": ["short"],
+    },
+    "META": {
+        "stop_atr_mult": 1.0,
+        "target_atr_mult": 2.5,
+        "rsi_long_min": 60,
+        "rsi_short_max": 40,
+        "sentiment_threshold": 0.68,
+        "min_atr": 2.00,
+        "volume_multiplier": 1.5,
+        "position_size_pct": 0.08,
+        "signal_confluence": 4,
+        "trade_directions": ["long"],
+    },
+    "NVDA": {
+        "stop_atr_mult": 1.2,
+        "target_atr_mult": 2.5,
+        "rsi_long_min": 55,
+        "rsi_short_max": 45,
+        "sentiment_threshold": 0.60,
+        "min_atr": 1.50,
+        "volume_multiplier": 1.5,
+        "position_size_pct": 0.10,
+        "signal_confluence": 4,
+        "trade_directions": ["long", "short"],
+    },
+    "AAPL": {
+        "stop_atr_mult": 0.9,
+        "target_atr_mult": 2.0,
+        "rsi_long_min": 58,
+        "rsi_short_max": 42,
+        "sentiment_threshold": 0.65,
+        "min_atr": 1.50,
+        "volume_multiplier": 1.8,
+        "position_size_pct": 0.08,
+        "signal_confluence": 4,
+        "trade_directions": ["long"],
+    },
+    "GOOG": {
+        "stop_atr_mult": 1.0,
+        "target_atr_mult": 2.0,
+        "rsi_long_min": 58,
+        "rsi_short_max": 42,
+        "sentiment_threshold": 0.65,
+        "min_atr": 2.00,
+        "volume_multiplier": 1.5,
+        "position_size_pct": 0.08,
+        "signal_confluence": 4,
+        "trade_directions": ["long", "short"],
+    },
+}
+
+
+def get_ticker_config(symbol: Optional[str]) -> Dict[str, Any]:
+    """Return merged config for symbol (defaults + per-ticker overrides)."""
+    if not symbol:
+        return dict(DEFAULT_CONFIG)
+    merged = dict(DEFAULT_CONFIG)
+    merged.update(TICKER_CONFIG.get(str(symbol).upper(), {}))
+    return merged
+
+
+def get_config_value(symbol: Optional[str], key: str) -> Any:
+    """Get a single config value with symbol override fallback."""
+    cfg = get_ticker_config(symbol)
+    return cfg[key]
+
+
+def get_allowed_trade_directions(symbol: Optional[str]) -> list[str]:
+    return list(get_config_value(symbol, "trade_directions"))
+
+
+def get_signal_confluence(symbol: Optional[str]) -> int:
+    if not symbol:
+        return int(SIGNAL_CONFLUENCE)
+    return int(get_config_value(symbol, "signal_confluence"))
+
+
+def get_stop_atr_mult(symbol: Optional[str]) -> float:
+    return float(get_config_value(symbol, "stop_atr_mult"))
+
+
+def get_target_atr_mult(symbol: Optional[str]) -> float:
+    return float(get_config_value(symbol, "target_atr_mult"))
+
+
+def get_min_atr(symbol: Optional[str]) -> float:
+    return float(get_config_value(symbol, "min_atr"))
+
+
+def get_position_size_pct(symbol: Optional[str]) -> float:
+    return float(get_config_value(symbol, "position_size_pct"))
+
 # === RISK PARAMETERS ===
 CAPITAL_USD               = 1000
 MAX_POSITION_SIZE         = 0.05   # Max 5% of capital per trade
@@ -57,12 +208,12 @@ EOD_CLOSE_BUFFER_MIN      = 15     # Close all positions 15 min before market cl
 MAX_DAY_TRADES_ROLLING_5_DAYS = 999
 
 # === SIGNAL THRESHOLDS ===
-MIN_VOLUME_MULTIPLIER = 1.5
-MIN_ATR              = 2.00
-RSI_LONG_MIN         = 58
-RSI_SHORT_MAX        = 42
-SENTIMENT_THRESHOLD  = 0.55
-SIGNAL_CONFLUENCE    = 4   # Raised to 4 due to PDT 3-trade cap — only best setups
+MIN_VOLUME_MULTIPLIER = float(DEFAULT_CONFIG["volume_multiplier"])
+MIN_ATR              = float(DEFAULT_CONFIG["min_atr"])
+RSI_LONG_MIN         = int(DEFAULT_CONFIG["rsi_long_min"])
+RSI_SHORT_MAX        = int(DEFAULT_CONFIG["rsi_short_max"])
+SENTIMENT_THRESHOLD  = float(DEFAULT_CONFIG["sentiment_threshold"])
+SIGNAL_CONFLUENCE    = int(DEFAULT_CONFIG["signal_confluence"])
 
 # Trend filter: price must be on the correct side of this EMA (see signal_engine)
 TREND_FILTER_ENABLED = True
@@ -73,5 +224,5 @@ POSITION_SIZE_CONFLUENCE_5 = 0.15
 POSITION_SIZE_CONFLUENCE_4 = 0.08
 
 # === ATR-BASED EXITS ===
-STOP_LOSS_ATR_MULT   = 1.0   # Stop = entry - 1.0x ATR
-TAKE_PROFIT_ATR_MULT = 1.5   # Target = entry + 1.5x ATR
+STOP_LOSS_ATR_MULT   = float(DEFAULT_CONFIG["stop_atr_mult"])
+TAKE_PROFIT_ATR_MULT = float(DEFAULT_CONFIG["target_atr_mult"])

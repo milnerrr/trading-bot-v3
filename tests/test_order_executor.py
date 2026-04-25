@@ -19,44 +19,44 @@ def executor():
 
 
 def test_calculate_position_size_confluence_5(executor):
-    """Confluence 5 uses POSITION_SIZE_CONFLUENCE_5."""
+    """Per-ticker size uses position_size_pct override."""
     price = 10.0
     expected = math.floor(
-        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_5 / price
+        config.CAPITAL_USD * config.get_position_size_pct("QQQ") / price
     )
-    assert executor._calculate_position_size(price, 5) == expected
+    assert executor._calculate_position_size("QQQ", price, 5) == expected
 
 
 def test_calculate_position_size_confluence_4(executor):
-    """Confluence 4 uses POSITION_SIZE_CONFLUENCE_4."""
+    """Sizing still uses ticker override regardless of confluence."""
     price = 10.0
     expected = math.floor(
-        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_4 / price
+        config.CAPITAL_USD * config.get_position_size_pct("AMZN") / price
     )
-    assert executor._calculate_position_size(price, 4) == expected
+    assert executor._calculate_position_size("AMZN", price, 4) == expected
 
 
 def test_calculate_position_size_fallback(executor):
-    """Other confluence values fall back to MAX_POSITION_SIZE."""
+    """Unknown ticker falls back to DEFAULT_CONFIG position size."""
     price = 10.0
     expected = math.floor(
-        config.CAPITAL_USD * config.MAX_POSITION_SIZE / price
+        config.CAPITAL_USD * config.get_position_size_pct("UNKNOWN") / price
     )
-    assert executor._calculate_position_size(price, 3) == expected
+    assert executor._calculate_position_size("UNKNOWN", price, 3) == expected
 
 
 def test_calculate_position_size_expensive_stock(executor):
     """Should return 0 for stocks too expensive for the chosen allocation."""
     price = config.CAPITAL_USD * 10  # Way too expensive
-    assert executor._calculate_position_size(price, 5) == 0
+    assert executor._calculate_position_size("QQQ", price, 5) == 0
 
 
 def test_calculate_position_size_cheap_stock(executor):
     """Should handle cheap stocks correctly."""
     price = 1.0
-    qty = executor._calculate_position_size(price, 4)
+    qty = executor._calculate_position_size("AMZN", price, 4)
     assert qty == math.floor(
-        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_4 / price
+        config.CAPITAL_USD * config.get_position_size_pct("AMZN") / price
     )
 
 
@@ -91,16 +91,16 @@ def test_submit_bracket_order_long(executor):
     mock_order.status = "accepted"
     executor.client.submit_order.return_value = mock_order
 
-    # price=$10, confluence=4 -> floor(0.08 * 1000 / 10) = 8 shares
+    # price=$10, AMZN size=0.12 -> floor(0.12 * 1000 / 10) = 12 shares
     result = executor.submit_bracket_order(
-        symbol="SOUN", side="long", price=10.0, atr=0.50, confluence=4,
+        symbol="AMZN", side="long", price=10.0, atr=0.50, confluence=4,
     )
 
     assert result is not None
-    assert result["symbol"] == "SOUN"
+    assert result["symbol"] == "AMZN"
     assert result["side"] == "long"
-    assert result["stop"] == round(10.0 - 0.50 * config.STOP_LOSS_ATR_MULT, 2)
-    assert result["target"] == round(10.0 + 0.50 * config.TAKE_PROFIT_ATR_MULT, 2)
+    assert result["stop"] == round(10.0 - 0.50 * config.get_stop_atr_mult("AMZN"), 2)
+    assert result["target"] == round(10.0 + 0.50 * config.get_target_atr_mult("AMZN"), 2)
     assert result["order_id"] == "test-order-123"
 
 
@@ -120,14 +120,14 @@ def test_submit_bracket_order_short(executor):
     executor.client.submit_order.return_value = mock_order
 
     result = executor.submit_bracket_order(
-        symbol="PLTR", side="short", price=15.0, atr=1.0, confluence=4,
+        symbol="TSLA", side="short", price=15.0, atr=1.0, confluence=4,
     )
 
     assert result is not None
     assert result["side"] == "short"
     # For short: stop is ABOVE entry, target is BELOW entry
-    assert result["stop"] == round(15.0 + 1.0 * config.STOP_LOSS_ATR_MULT, 2)
-    assert result["target"] == round(15.0 - 1.0 * config.TAKE_PROFIT_ATR_MULT, 2)
+    assert result["stop"] == round(15.0 + 1.0 * config.get_stop_atr_mult("TSLA"), 2)
+    assert result["target"] == round(15.0 - 1.0 * config.get_target_atr_mult("TSLA"), 2)
 
 
 def test_submit_bracket_order_insufficient_buying_power(executor):

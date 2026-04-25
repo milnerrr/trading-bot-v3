@@ -188,32 +188,29 @@ class Backtester:
 
             # Evaluate signal using preceding bars
             window = df.iloc[max(0, i - 99):i + 1].copy()
-            signal = self.signal_engine.evaluate_signals(window, sentiment_score)
+            signal = self.signal_engine.evaluate_signals(window, sentiment_score, symbol=symbol)
 
             if signal is None or signal["direction"] is None:
                 continue
 
             atr = signal["atr"]
-            if atr < config.MIN_ATR:
+            if atr < config.get_min_atr(symbol):
                 continue
 
             direction = signal["direction"]
             price = close
             confluence = int(signal.get("confidence", 0))
-            if confluence == 5:
-                frac = config.POSITION_SIZE_CONFLUENCE_5
-            elif confluence == 4:
-                frac = config.POSITION_SIZE_CONFLUENCE_4
-            else:
-                frac = config.MAX_POSITION_SIZE
+            frac = config.get_position_size_pct(symbol)
             qty = max(int((self.capital * frac) / price), 1)
 
+            stop_mult = config.get_stop_atr_mult(symbol)
+            target_mult = config.get_target_atr_mult(symbol)
             if direction == "long":
-                stop = round(price - atr * config.STOP_LOSS_ATR_MULT, 2)
-                target = round(price + atr * config.TAKE_PROFIT_ATR_MULT, 2)
+                stop = round(price - atr * stop_mult, 2)
+                target = round(price + atr * target_mult, 2)
             else:
-                stop = round(price + atr * config.STOP_LOSS_ATR_MULT, 2)
-                target = round(price - atr * config.TAKE_PROFIT_ATR_MULT, 2)
+                stop = round(price + atr * stop_mult, 2)
+                target = round(price - atr * target_mult, 2)
 
             open_trade = BacktestTrade(
                 symbol=symbol,
