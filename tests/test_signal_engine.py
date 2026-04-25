@@ -51,6 +51,7 @@ def test_calculate_indicators(engine):
     assert "vwap" in result.columns
     assert "ema9" in result.columns
     assert "ema21" in result.columns
+    assert f"ema{config.TREND_FILTER_EMA}" in result.columns
     assert "rsi" in result.columns
     assert "atr" in result.columns
     assert "vol_avg20" in result.columns
@@ -95,11 +96,13 @@ def test_evaluate_signals_none_df(engine):
 
 def test_signal_has_required_keys(engine):
     """Signal dict should have all required keys."""
-    df = _make_bars(50)
+    df = _make_bars(60)
     signal = engine.evaluate_signals(df, sentiment_score=0.5)
     assert signal is not None
     required_keys = [
         "direction", "confidence", "close", "vwap", "ema9", "ema21",
+        f"ema{config.TREND_FILTER_EMA}",
+        "trend_filter_blocked",
         "rsi", "volume", "vol_avg20", "atr", "sentiment",
         "long_signals", "short_signals",
     ]

@@ -18,25 +18,46 @@ def executor():
         yield ex
 
 
-def test_calculate_position_size(executor):
-    """Position size should be max 5% of capital."""
-    price = 100.0
-    expected_max_dollar = config.CAPITAL_USD * config.MAX_POSITION_SIZE
-    expected_qty = math.floor(expected_max_dollar / price)
-    assert executor._calculate_position_size(price) == expected_qty
+def test_calculate_position_size_confluence_5(executor):
+    """Confluence 5 uses POSITION_SIZE_CONFLUENCE_5."""
+    price = 10.0
+    expected = math.floor(
+        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_5 / price
+    )
+    assert executor._calculate_position_size(price, 5) == expected
+
+
+def test_calculate_position_size_confluence_4(executor):
+    """Confluence 4 uses POSITION_SIZE_CONFLUENCE_4."""
+    price = 10.0
+    expected = math.floor(
+        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_4 / price
+    )
+    assert executor._calculate_position_size(price, 4) == expected
+
+
+def test_calculate_position_size_fallback(executor):
+    """Other confluence values fall back to MAX_POSITION_SIZE."""
+    price = 10.0
+    expected = math.floor(
+        config.CAPITAL_USD * config.MAX_POSITION_SIZE / price
+    )
+    assert executor._calculate_position_size(price, 3) == expected
 
 
 def test_calculate_position_size_expensive_stock(executor):
-    """Should return 0 for stocks too expensive for 5% allocation."""
+    """Should return 0 for stocks too expensive for the chosen allocation."""
     price = config.CAPITAL_USD * 10  # Way too expensive
-    assert executor._calculate_position_size(price) == 0
+    assert executor._calculate_position_size(price, 5) == 0
 
 
 def test_calculate_position_size_cheap_stock(executor):
     """Should handle cheap stocks correctly."""
     price = 1.0
-    qty = executor._calculate_position_size(price)
-    assert qty == math.floor(config.CAPITAL_USD * config.MAX_POSITION_SIZE / price)
+    qty = executor._calculate_position_size(price, 4)
+    assert qty == math.floor(
+        config.CAPITAL_USD * config.POSITION_SIZE_CONFLUENCE_4 / price
+    )
 
 
 def test_submit_bracket_order_market_closed(executor):
@@ -46,7 +67,7 @@ def test_submit_bracket_order_market_closed(executor):
     executor.client.get_clock.return_value = mock_clock
 
     result = executor.submit_bracket_order(
-        symbol="TSLA", side="long", price=250.0, atr=5.0,
+        symbol="TSLA", side="long", price=250.0, atr=5.0, confluence=4,
     )
     assert result is None
     assert executor.last_order_skip_reason == "Market closed (order not sent)"
@@ -70,9 +91,9 @@ def test_submit_bracket_order_long(executor):
     mock_order.status = "accepted"
     executor.client.submit_order.return_value = mock_order
 
-    # Use price=$10 so position size = floor(160/10) = 16 shares
+    # price=$10, confluence=4 -> floor(0.08 * 1000 / 10) = 8 shares
     result = executor.submit_bracket_order(
-        symbol="SOUN", side="long", price=10.0, atr=0.50,
+        symbol="SOUN", side="long", price=10.0, atr=0.50, confluence=4,
     )
 
     assert result is not None
@@ -98,9 +119,8 @@ def test_submit_bracket_order_short(executor):
     mock_order.status = "accepted"
     executor.client.submit_order.return_value = mock_order
 
-    # Use price=$15 so position size = floor(160/15) = 10 shares
     result = executor.submit_bracket_order(
-        symbol="PLTR", side="short", price=15.0, atr=1.0,
+        symbol="PLTR", side="short", price=15.0, atr=1.0, confluence=4,
     )
 
     assert result is not None
@@ -122,7 +142,7 @@ def test_submit_bracket_order_insufficient_buying_power(executor):
 
     # Price must allow qty>0 (e.g. $10 -> 16 shares) so we hit buying power, not position 0
     result = executor.submit_bracket_order(
-        symbol="TSLA", side="long", price=10.0, atr=0.5,
+        symbol="TSLA", side="long", price=10.0, atr=0.5, confluence=4,
     )
     assert result is None
     assert executor.last_order_skip_reason == "Insufficient buying power"

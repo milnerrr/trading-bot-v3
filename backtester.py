@@ -141,7 +141,8 @@ class Backtester:
         logger.info("Backtesting %s from %s to %s", symbol, start, end)
 
         df = self.download_bars(symbol, start, end)
-        if df is None or len(df) < 30:
+        _min_len = max(30, config.TREND_FILTER_EMA + 10)
+        if df is None or len(df) < _min_len:
             return {"error": "Insufficient data"}
 
         df = self.signal_engine.calculate_indicators(df)
@@ -151,7 +152,8 @@ class Backtester:
         day_trade_dates: List[str] = []  # PDT tracking
         daily_trades: Dict[str, int] = {}  # date -> count
 
-        lookback = 25  # minimum bars needed for indicators
+        # Enough history for EMA(50) and the signal engine (see config.TREND_FILTER_EMA)
+        lookback = max(25, config.TREND_FILTER_EMA + 5)
 
         for i in range(lookback, len(df)):
             bar = df.iloc[i]
@@ -197,7 +199,14 @@ class Backtester:
 
             direction = signal["direction"]
             price = close
-            qty = max(int((self.capital * config.MAX_POSITION_SIZE) / price), 1)
+            confluence = int(signal.get("confidence", 0))
+            if confluence == 5:
+                frac = config.POSITION_SIZE_CONFLUENCE_5
+            elif confluence == 4:
+                frac = config.POSITION_SIZE_CONFLUENCE_4
+            else:
+                frac = config.MAX_POSITION_SIZE
+            qty = max(int((self.capital * frac) / price), 1)
 
             if direction == "long":
                 stop = round(price - atr * config.STOP_LOSS_ATR_MULT, 2)

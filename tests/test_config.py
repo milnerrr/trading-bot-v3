@@ -22,6 +22,15 @@ def test_max_position_size_range():
     assert 0 < config.MAX_POSITION_SIZE <= 1.0
 
 
+def test_confluence_position_sizes():
+    assert 0 < config.POSITION_SIZE_CONFLUENCE_4 <= 1.0
+    assert 0 < config.POSITION_SIZE_CONFLUENCE_5 <= 1.0
+
+
+def test_trend_filter_ema():
+    assert config.TREND_FILTER_EMA >= 1
+
+
 def test_max_daily_loss_pct():
     assert 0 < config.MAX_DAILY_LOSS_PCT <= 1.0
 

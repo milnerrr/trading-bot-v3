@@ -198,10 +198,13 @@ def evaluate_and_trade() -> None:
             short_count = sum(signal["short_signals"].values())
 
             if signal["direction"] is None:
-                reason = (
-                    f"No confluence reached (long={long_count}/5, short={short_count}/5, "
-                    f"required={config.SIGNAL_CONFLUENCE})"
-                )
+                if signal.get("trend_filter_blocked"):
+                    reason = "Trend filter blocked trade (price vs EMA)"
+                else:
+                    reason = (
+                        f"No confluence reached (long={long_count}/5, short={short_count}/5, "
+                        f"required={config.SIGNAL_CONFLUENCE})"
+                    )
                 notifier.notify_assessment(
                     symbol=symbol,
                     sentiment=sentiment_score,
@@ -302,7 +305,11 @@ def evaluate_and_trade() -> None:
 
             # Submit bracket order
             order = executor.submit_bracket_order(
-                symbol=symbol, side=direction, price=price, atr=atr
+                symbol=symbol,
+                side=direction,
+                price=price,
+                atr=atr,
+                confluence=signal["confidence"],
             )
 
             if order is None:

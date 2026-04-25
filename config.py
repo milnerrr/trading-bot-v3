@@ -41,7 +41,7 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 # === INSTRUMENT UNIVERSE ===
-WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "SPY", "QQQ"]
+WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
 # === RISK PARAMETERS ===
 CAPITAL_USD               = 1000
@@ -58,11 +58,19 @@ MAX_DAY_TRADES_ROLLING_5_DAYS = 999
 
 # === SIGNAL THRESHOLDS ===
 MIN_VOLUME_MULTIPLIER = 1.5
-MIN_ATR              = 1.50
-RSI_LONG_MIN         = 55
-RSI_SHORT_MAX        = 45
+MIN_ATR              = 2.00
+RSI_LONG_MIN         = 58
+RSI_SHORT_MAX        = 42
 SENTIMENT_THRESHOLD  = 0.55
 SIGNAL_CONFLUENCE    = 4   # Raised to 4 due to PDT 3-trade cap — only best setups
+
+# Trend filter: price must be on the correct side of this EMA (see signal_engine)
+TREND_FILTER_ENABLED = True
+TREND_FILTER_EMA     = 50
+
+# Position size by confluence score (fraction of CAPITAL_USD)
+POSITION_SIZE_CONFLUENCE_5 = 0.15
+POSITION_SIZE_CONFLUENCE_4 = 0.08
 
 # === ATR-BASED EXITS ===
 STOP_LOSS_ATR_MULT   = 1.0   # Stop = entry - 1.0x ATR

@@ -50,9 +50,17 @@ class OrderExecutor:
             logger.error("Failed to check market clock: %s", e)
             return False
 
-    def _calculate_position_size(self, price: float) -> int:
-        """Calculate share quantity based on max 5% of capital per trade."""
-        max_dollar = config.CAPITAL_USD * config.MAX_POSITION_SIZE
+    def _position_fraction(self, confluence: int) -> float:
+        """Fraction of capital to deploy by confluence score."""
+        if confluence == 5:
+            return config.POSITION_SIZE_CONFLUENCE_5
+        if confluence == 4:
+            return config.POSITION_SIZE_CONFLUENCE_4
+        return config.MAX_POSITION_SIZE
+
+    def _calculate_position_size(self, price: float, confluence: int) -> int:
+        """Calculate share quantity from capital and confluence-based size."""
+        max_dollar = config.CAPITAL_USD * self._position_fraction(confluence)
         qty = math.floor(max_dollar / price)
         return max(qty, 0)
 
@@ -62,6 +70,7 @@ class OrderExecutor:
         side: str,
         price: float,
         atr: float,
+        confluence: int = 0,
     ) -> Optional[Dict[str, Any]]:
         """Submit a bracket (OCO) order with stop loss and take profit.
 
@@ -70,6 +79,7 @@ class OrderExecutor:
             side: 'long' or 'short'.
             price: Current market price for position sizing.
             atr: ATR(14) value for stop/target calculation.
+            confluence: Signal confluence count (4 or 5 selects position size; other → ``MAX_POSITION_SIZE``).
 
         Returns:
             Dict with order details or None on failure.
@@ -89,7 +99,7 @@ class OrderExecutor:
             return None
 
         buying_power = float(account.buying_power)
-        qty = self._calculate_position_size(price)
+        qty = self._calculate_position_size(price, confluence)
         if qty <= 0:
             self._last_order_skip_reason = "Position size 0 (capital/price in config)"
             logger.warning("Position size 0 for %s @ %.2f — skipping", symbol, price)

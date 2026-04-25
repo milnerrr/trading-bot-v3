@@ -79,6 +79,9 @@ class SignalEngine:
             d["vwap"] = ta.vwap(d["high"], d["low"], d["close"], d["volume"])
             d["ema9"] = ta.ema(d["close"], length=9)
             d["ema21"] = ta.ema(d["close"], length=21)
+            d[f"ema{config.TREND_FILTER_EMA}"] = ta.ema(
+                d["close"], length=config.TREND_FILTER_EMA
+            )
             d["rsi"] = ta.rsi(d["close"], length=14)
             d["atr"] = ta.atr(d["high"], d["low"], d["close"], length=14)
             d["vol_avg20"] = d["volume"].rolling(window=20).mean()
@@ -95,11 +98,16 @@ class SignalEngine:
         Returns a signal dict with direction, confidence, individual signals, and ATR,
         or None if insufficient data.
         """
-        if df is None or len(df) < 25:
+        min_bars = 25
+        if config.TREND_FILTER_ENABLED:
+            min_bars = max(min_bars, config.TREND_FILTER_EMA + 5)
+        if df is None or len(df) < min_bars:
             return None
 
         df = self.calculate_indicators(df)
         latest = df.iloc[-1]
+        trend_ema_col = f"ema{config.TREND_FILTER_EMA}"
+        trend_ema = latest.get(trend_ema_col)
 
         if pd.isna(latest.get("vwap")) or pd.isna(latest.get("atr")):
             return None
@@ -143,6 +151,8 @@ class SignalEngine:
             "vwap": vwap,
             "ema9": ema9,
             "ema21": ema21,
+            trend_ema_col: trend_ema,
+            "trend_filter_blocked": False,
             "rsi": rsi,
             "volume": volume,
             "vol_avg20": vol_avg,
@@ -172,6 +182,40 @@ class SignalEngine:
             signal["confidence"] = short_count
         else:
             signal["confidence"] = max(long_count, short_count)
+
+        if (
+            config.TREND_FILTER_ENABLED
+            and signal["direction"] is not None
+        ):
+            if pd.isna(trend_ema):
+                logger.warning(
+                    "Trend filter: EMA(%d) unavailable (NaN) — blocking %s",
+                    config.TREND_FILTER_EMA, signal["direction"],
+                )
+                signal["direction"] = None
+                signal["trend_filter_blocked"] = True
+            else:
+                direction = signal["direction"]
+                if direction == "long" and close < float(trend_ema):
+                    logger.info(
+                        "Trend filter: blocked long — close=%.4f < EMA(%d)=%.4f",
+                        close, config.TREND_FILTER_EMA, float(trend_ema),
+                    )
+                    signal["direction"] = None
+                    signal["trend_filter_blocked"] = True
+                elif direction == "short" and close > float(trend_ema):
+                    logger.info(
+                        "Trend filter: blocked short — close=%.4f > EMA(%d)=%.4f",
+                        close, config.TREND_FILTER_EMA, float(trend_ema),
+                    )
+                    signal["direction"] = None
+                    signal["trend_filter_blocked"] = True
+                else:
+                    logger.info(
+                        "Trend filter: passed %s — close=%.4f %s EMA(%d)=%.4f",
+                        direction, close, ">" if direction == "long" else "<",
+                        config.TREND_FILTER_EMA, float(trend_ema),
+                    )
 
         return signal
 
