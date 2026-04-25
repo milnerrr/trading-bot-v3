@@ -1,7 +1,13 @@
 import os
 from dotenv import load_dotenv
+from alpaca.data.enums import DataFeed
 
 load_dotenv()
+
+# Alpaca historical bars: SIP is all US exchanges but needs a paid data subscription; IEX is the free default.
+# Set ALPACA_DATA_FEED=sip in .env if your account includes SIP.
+_ALPACA_FEED = (os.getenv("ALPACA_DATA_FEED") or "iex").strip().lower()
+ALPACA_DATA_FEED = DataFeed.SIP if _ALPACA_FEED == "sip" else DataFeed.IEX
 
 MODE = os.getenv("TRADING_MODE", "paper")  # "paper" or "live"
 

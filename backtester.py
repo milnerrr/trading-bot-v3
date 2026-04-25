@@ -103,6 +103,7 @@ class Backtester:
                 timeframe=TimeFrame.Minute,
                 start=start,
                 end=end,
+                feed=config.ALPACA_DATA_FEED,
             )
             bars = self.data_client.get_stock_bars(request)
             df = bars.df

@@ -30,6 +30,7 @@ class SignalEngine:
                 symbol_or_symbols=symbol,
                 timeframe=TimeFrame.Minute,
                 limit=limit,
+                feed=config.ALPACA_DATA_FEED,
             )
             bars = self.data_client.get_stock_bars(request)
             df = bars.df
