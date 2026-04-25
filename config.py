@@ -1,18 +1,35 @@
 import os
+from typing import Optional
+
 from dotenv import load_dotenv
 from alpaca.data.enums import DataFeed
 
 load_dotenv()
 
-# Alpaca historical bars: SIP is all US exchanges but needs a paid data subscription; IEX is the free default.
-# Set ALPACA_DATA_FEED=sip in .env if your account includes SIP.
-_ALPACA_FEED = (os.getenv("ALPACA_DATA_FEED") or "iex").strip().lower()
-ALPACA_DATA_FEED = DataFeed.SIP if _ALPACA_FEED == "sip" else DataFeed.IEX
+# Stock bars: env ALPACA_DATA_FEED=auto|iex|sip (default auto).
+# "auto" omits `feed` so Alpaca picks the best feed for your plan (SIP with Algo Trader Plus; IEX on Basic). See market-data FAQ.
+# If you have Algo+ and still get SIP errors, set ALPACA_DATA_KEY / ALPACA_DATA_SECRET to the *live* key pair (same user, same plan) while TRADING_MODE=paper.
+_ALPACA_FEED = (os.getenv("ALPACA_DATA_FEED") or "auto").strip().lower()
+if _ALPACA_FEED in ("auto", "default", "best", ""):
+    ALPACA_BARS_FEED: Optional[DataFeed] = None
+elif _ALPACA_FEED == "sip":
+    ALPACA_BARS_FEED = DataFeed.SIP
+elif _ALPACA_FEED == "iex":
+    ALPACA_BARS_FEED = DataFeed.IEX
+else:
+    ALPACA_BARS_FEED = None
+
+# Back-compat: same as ALPACA_BARS_FEED
+ALPACA_DATA_FEED: Optional[DataFeed] = ALPACA_BARS_FEED
 
 MODE = os.getenv("TRADING_MODE", "paper")  # "paper" or "live"
 
 ALPACA_KEY    = os.getenv("ALPACA_PAPER_KEY") if MODE == "paper" else os.getenv("ALPACA_LIVE_KEY")
 ALPACA_SECRET = os.getenv("ALPACA_PAPER_SECRET") if MODE == "paper" else os.getenv("ALPACA_LIVE_SECRET")
+
+# Market *data* API (bars, etc.): override if your data subscription is visible on a different key pair (e.g. use live keys while paper trading).
+ALPACA_DATA_KEY    = (os.getenv("ALPACA_DATA_KEY") or "").strip() or ALPACA_KEY
+ALPACA_DATA_SECRET = (os.getenv("ALPACA_DATA_SECRET") or "").strip() or ALPACA_SECRET
 BASE_URL      = "https://paper-api.alpaca.markets" if MODE == "paper" else "https://api.alpaca.markets"
 
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY")

@@ -10,6 +10,7 @@ from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 
 import config
+from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,8 @@ class SignalEngine:
 
     def __init__(self) -> None:
         self.data_client = StockHistoricalDataClient(
-            api_key=config.ALPACA_KEY,
-            secret_key=config.ALPACA_SECRET,
+            api_key=config.ALPACA_DATA_KEY,
+            secret_key=config.ALPACA_DATA_SECRET,
         )
 
     def fetch_bars(self, symbol: str, limit: int = 100) -> Optional[pd.DataFrame]:
@@ -30,9 +31,9 @@ class SignalEngine:
                 symbol_or_symbols=symbol,
                 timeframe=TimeFrame.Minute,
                 limit=limit,
-                feed=config.ALPACA_DATA_FEED,
+                feed=config.ALPACA_BARS_FEED,
             )
-            bars = self.data_client.get_stock_bars(request)
+            bars = get_stock_bars_sip_safe(self.data_client, request)
             df = bars.df
             if df.empty:
                 logger.warning("No bars returned for %s", symbol)

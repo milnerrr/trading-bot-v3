@@ -11,6 +11,7 @@ from alpaca.data.timeframe import TimeFrame
 
 import config
 from signal_engine import SignalEngine
+from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
 
@@ -87,8 +88,8 @@ class Backtester:
     def __init__(self, capital: float = config.CAPITAL_USD) -> None:
         self.capital = capital
         self.data_client = StockHistoricalDataClient(
-            api_key=config.ALPACA_KEY,
-            secret_key=config.ALPACA_SECRET,
+            api_key=config.ALPACA_DATA_KEY,
+            secret_key=config.ALPACA_DATA_SECRET,
         )
         self.signal_engine = SignalEngine()
         self.trades: List[BacktestTrade] = []
@@ -103,9 +104,9 @@ class Backtester:
                 timeframe=TimeFrame.Minute,
                 start=start,
                 end=end,
-                feed=config.ALPACA_DATA_FEED,
+                feed=config.ALPACA_BARS_FEED,
             )
-            bars = self.data_client.get_stock_bars(request)
+            bars = get_stock_bars_sip_safe(self.data_client, request)
             df = bars.df
             if df.empty:
                 logger.warning("No bars for %s between %s and %s", symbol, start, end)
