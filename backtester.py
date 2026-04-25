@@ -1,8 +1,11 @@
 """Offline strategy validation — replay historical bars through the signal engine."""
 
 import logging
+import os
+import shelve
+from hashlib import sha1
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from alpaca.data.historical import StockHistoricalDataClient
@@ -100,6 +103,11 @@ class Backtester:
         self.sentiment = SentimentAnalyzer()
         self.signal_engine = SignalEngine()
         self.trades: List[BacktestTrade] = []
+        self.sentiment_cache_path = os.path.join(
+            os.path.dirname(__file__),
+            "backtest_logs",
+            "sentiment_cache",
+        )
 
     def download_bars(
         self, symbol: str, start: datetime, end: datetime
@@ -159,41 +167,68 @@ class Backtester:
     def _download_historical_news_sentiment(
         self, symbol: str, start: datetime, end: datetime
     ) -> pd.DataFrame:
-        """Fetch all historical news in [start, end] and score each headline with FinBERT."""
-        rows: List[Dict[str, Any]] = []
+        """Fetch all historical news in [start, end] and score with FinBERT + Claude fallback."""
+        scored_inputs: List[Tuple[pd.Timestamp, str]] = []
         page_token: Optional[str] = None
         seen_tokens = set()
+        os.makedirs(os.path.dirname(self.sentiment_cache_path), exist_ok=True)
 
-        while True:
-            req_kwargs: Dict[str, Any] = {
-                "symbols": symbol,
-                "start": start,
-                "end": end,
-                "limit": 50,
-            }
-            if page_token:
-                req_kwargs["page_token"] = page_token
-            request = NewsRequest(**req_kwargs)
-            news = self.news_client.get_news(request)
-            articles = _news_articles_from_response(news)
-            if not articles:
-                break
+        with shelve.open(self.sentiment_cache_path) as cache:
+            while True:
+                req_kwargs: Dict[str, Any] = {
+                    "symbols": symbol,
+                    "start": start,
+                    "end": end,
+                    "limit": 50,
+                }
+                if page_token:
+                    req_kwargs["page_token"] = page_token
+                request = NewsRequest(**req_kwargs)
+                news = self.news_client.get_news(request)
+                fetched_articles = _news_articles_from_response(news)
+                if not fetched_articles:
+                    break
 
-            for article in articles:
-                headline = str(getattr(article, "headline", "") or "").strip()
-                created_at = getattr(article, "created_at", None)
-                if not headline or created_at is None:
+                for article in fetched_articles:
+                    headline = str(getattr(article, "headline", "") or "").strip()
+                    created_at = getattr(article, "created_at", None)
+                    if not headline or created_at is None:
+                        continue
+                    ts = pd.to_datetime(created_at, utc=True, errors="coerce")
+                    if pd.isna(ts):
+                        continue
+                    scored_inputs.append((ts, headline))
+
+                page_token = self._extract_next_page_token(news)
+                if not page_token or page_token in seen_tokens:
+                    break
+                seen_tokens.add(page_token)
+
+        if not scored_inputs:
+            return pd.DataFrame(columns=["timestamp", "sentiment_score"])
+
+        # Match live sentiment behavior more closely: score batches of headlines, then
+        # apply Claude fallback only for ambiguous FinBERT results.
+        rows: List[Dict[str, Any]] = []
+        article_df = pd.DataFrame(scored_inputs, columns=["timestamp", "headline"])
+        article_df["news_minute"] = article_df["timestamp"].dt.floor("min")
+
+        with shelve.open(self.sentiment_cache_path) as cache:
+            for news_minute, grp in article_df.groupby("news_minute", sort=True):
+                headlines = [str(h).strip() for h in grp["headline"].tolist() if str(h).strip()]
+                if not headlines:
                     continue
-                score = self.sentiment._score_finbert([headline])
-                ts = pd.to_datetime(created_at, utc=True, errors="coerce")
-                if pd.isna(ts):
-                    continue
-                rows.append({"timestamp": ts, "sentiment_score": float(score)})
-
-            page_token = self._extract_next_page_token(news)
-            if not page_token or page_token in seen_tokens:
-                break
-            seen_tokens.add(page_token)
+                digest_input = "||".join(sorted(headlines))
+                batch_hash = sha1(digest_input.encode("utf-8")).hexdigest()
+                cache_key = f"{symbol}|{news_minute.isoformat()}|batch|{batch_hash}"
+                if cache_key in cache:
+                    score = float(cache[cache_key])
+                else:
+                    score = float(self.sentiment._score_finbert(headlines))
+                    if 0.4 <= score <= 0.6:
+                        score = float(self.sentiment._score_claude(headlines, symbol))
+                    cache[cache_key] = score
+                rows.append({"timestamp": news_minute, "sentiment_score": score})
 
         if not rows:
             return pd.DataFrame(columns=["timestamp", "sentiment_score"])
@@ -212,19 +247,10 @@ class Backtester:
         if news_df.empty:
             return pd.Series([fallback_score] * len(bars_df), index=bars_df.index, dtype=float)
 
-        # Average sentiment for all news published in the same minute.
-        bucketed = (
-            news_df.assign(news_minute=news_df["timestamp"].dt.floor("min"))
-            .groupby("news_minute", as_index=False)["sentiment_score"]
-            .mean()
-            .rename(columns={"news_minute": "timestamp"})
-            .sort_values("timestamp")
-        )
-
         bars_ts = bars_df[["timestamp"]].copy().sort_values("timestamp")
         aligned = pd.merge_asof(
             bars_ts,
-            bucketed,
+            news_df[["timestamp", "sentiment_score"]].sort_values("timestamp"),
             on="timestamp",
             direction="backward",
             allow_exact_matches=True,
