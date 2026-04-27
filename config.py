@@ -41,7 +41,8 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 # === INSTRUMENT UNIVERSE ===
-WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
+WATCHLIST = ["TSLA", "NVDA", "AMZN", "AAPL"]
+# WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
 # === PER-TICKER STRATEGY SETTINGS ===
 # Keys in each ticker config map to:
@@ -116,16 +117,16 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "trade_directions": ["short"],
     },
     "NVDA": {
-        "stop_atr_mult": 1.2,
-        "target_atr_mult": 2.0,
-        "rsi_long_min": 58,
-        "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
-        "min_atr": 0.35,
-        "volume_multiplier": 1.5,
-        "position_size_pct": 0.08,
-        "signal_confluence": 4,
-        "trade_directions": ["long", "short"],
+        "stop_atr_mult": 2.0,        
+        "target_atr_mult": 4.0,      
+        "rsi_long_min": 55,          
+        "rsi_short_max": 45,         
+        "sentiment_threshold": 0.60, 
+        "min_atr": 0.55,             
+        "volume_multiplier": 1.5,    
+        "position_size_pct": 0.06,   
+        "signal_confluence": 5,      
+        "trade_directions": ["long", "short"]
     },
     "AAPL": {
         "stop_atr_mult": 1.2,
