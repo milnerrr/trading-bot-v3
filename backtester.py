@@ -263,6 +263,7 @@ class Backtester:
         start: datetime,
         end: datetime,
         sentiment_score: float = 0.6,
+        shared_daily_trades: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """Run backtest for a single symbol over a date range.
 
@@ -271,6 +272,9 @@ class Backtester:
             start: Start datetime.
             end: End datetime.
             sentiment_score: Fixed sentiment score (no live news in backtest).
+            shared_daily_trades: Optional shared date->entry-count mapping.
+                Pass the same dict across multiple symbol runs to enforce
+                MAX_TRADES_PER_DAY globally (portfolio-level) in backtests.
 
         Returns:
             Summary dict with stats and trade log.
@@ -307,7 +311,7 @@ class Backtester:
         trades: List[BacktestTrade] = []
         open_trade: Optional[BacktestTrade] = None
         day_trade_dates: List[str] = []  # PDT tracking
-        daily_trades: Dict[str, int] = {}  # date -> count
+        daily_trades: Dict[str, int] = shared_daily_trades if shared_daily_trades is not None else {}  # date -> count
 
         # Enough history for EMA(50) and the signal engine (see config.TREND_FILTER_EMA)
         lookback = max(25, config.TREND_FILTER_EMA + 5)
@@ -338,7 +342,7 @@ class Backtester:
             if rolling_count >= config.MAX_DAY_TRADES_ROLLING_5_DAYS:
                 continue
 
-            # Max trades per day
+            # Max trades per day (count entries opened on this date)
             today_count = daily_trades.get(bar_date, 0)
             if today_count >= config.MAX_TRADES_PER_DAY:
                 continue
