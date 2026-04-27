@@ -8,6 +8,7 @@ __pycache__/
 
 # Data
 data/trades.db
+backtest_logs/sentiment_cace.db
 
 # IDE
 .vscode/
