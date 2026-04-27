@@ -19,3 +19,4 @@ data/trades.db
 
 # Logs
 *.log
+backtest_logs/

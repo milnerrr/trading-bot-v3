@@ -184,11 +184,12 @@ class PositionManager:
         return False
 
     def _check_max_trades_today(self) -> bool:
-        """True if max trades per day has been reached."""
+        """True if max entries per day has been reached."""
         trades_today = self.trade_logger.get_trades_today()
-        closed_today = [t for t in trades_today if t["status"] == "closed"]
-        if len(closed_today) >= config.MAX_TRADES_PER_DAY:
-            logger.info("Max trades today reached: %d", len(closed_today))
+        # Count entries opened today regardless of current status (open/closed/eod_close),
+        # so an open trade immediately consumes one daily trade slot.
+        if len(trades_today) >= config.MAX_TRADES_PER_DAY:
+            logger.info("Max trades today reached: %d", len(trades_today))
             return True
         return False
 

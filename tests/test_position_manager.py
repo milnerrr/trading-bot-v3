@@ -128,6 +128,17 @@ def test_can_trade_max_trades_today(pm):
     assert result is False
 
 
+def test_can_trade_max_trades_today_counts_open_entries(pm):
+    """Should block once MAX_TRADES_PER_DAY entries are opened, even if still open."""
+    for i in range(config.MAX_TRADES_PER_DAY):
+        pm.trade_logger.log_entry(
+            symbol=f"OPEN{i}", entry_price=100, qty=1, side="long", stop=95, target=110,
+        )
+
+    result = pm.can_trade()
+    assert result is False
+
+
 def test_can_trade_pdt_exhausted(pm):
     """Should block when PDT trades are exhausted."""
     for i in range(config.MAX_DAY_TRADES_ROLLING_5_DAYS):

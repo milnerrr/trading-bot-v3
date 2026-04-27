@@ -50,9 +50,14 @@ class OrderExecutor:
             logger.error("Failed to check market clock: %s", e)
             return False
 
-    def _calculate_position_size(self, price: float) -> int:
-        """Calculate share quantity based on max 5% of capital per trade."""
-        max_dollar = config.CAPITAL_USD * config.MAX_POSITION_SIZE
+    def _position_fraction(self, symbol: str, confluence: int) -> float:
+        """Fraction of capital to deploy using per-ticker settings."""
+        _ = confluence  # kept for call-site compatibility and future scaling logic
+        return config.get_position_size_pct(symbol)
+
+    def _calculate_position_size(self, symbol: str, price: float, confluence: int) -> int:
+        """Calculate share quantity from capital and confluence-based size."""
+        max_dollar = config.CAPITAL_USD * self._position_fraction(symbol, confluence)
         qty = math.floor(max_dollar / price)
         return max(qty, 0)
 
@@ -62,6 +67,7 @@ class OrderExecutor:
         side: str,
         price: float,
         atr: float,
+        confluence: int = 0,
     ) -> Optional[Dict[str, Any]]:
         """Submit a bracket (OCO) order with stop loss and take profit.
 
@@ -70,6 +76,7 @@ class OrderExecutor:
             side: 'long' or 'short'.
             price: Current market price for position sizing.
             atr: ATR(14) value for stop/target calculation.
+            confluence: Signal confluence count (4 or 5 selects position size; other → ``MAX_POSITION_SIZE``).
 
         Returns:
             Dict with order details or None on failure.
@@ -89,7 +96,7 @@ class OrderExecutor:
             return None
 
         buying_power = float(account.buying_power)
-        qty = self._calculate_position_size(price)
+        qty = self._calculate_position_size(symbol, price, confluence)
         if qty <= 0:
             self._last_order_skip_reason = "Position size 0 (capital/price in config)"
             logger.warning("Position size 0 for %s @ %.2f — skipping", symbol, price)
@@ -104,14 +111,16 @@ class OrderExecutor:
             )
             return None
 
+        stop_mult = config.get_stop_atr_mult(symbol)
+        target_mult = config.get_target_atr_mult(symbol)
         # Calculate stop and target
         if side == "long":
-            stop_price = round(price - (atr * config.STOP_LOSS_ATR_MULT), 2)
-            take_profit = round(price + (atr * config.TAKE_PROFIT_ATR_MULT), 2)
+            stop_price = round(price - (atr * stop_mult), 2)
+            take_profit = round(price + (atr * target_mult), 2)
             order_side = OrderSide.BUY
         else:
-            stop_price = round(price + (atr * config.STOP_LOSS_ATR_MULT), 2)
-            take_profit = round(price - (atr * config.TAKE_PROFIT_ATR_MULT), 2)
+            stop_price = round(price + (atr * stop_mult), 2)
+            take_profit = round(price - (atr * target_mult), 2)
             order_side = OrderSide.SELL
 
         # Ensure prices are positive

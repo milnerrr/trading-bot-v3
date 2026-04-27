@@ -79,6 +79,9 @@ class SignalEngine:
             d["vwap"] = ta.vwap(d["high"], d["low"], d["close"], d["volume"])
             d["ema9"] = ta.ema(d["close"], length=9)
             d["ema21"] = ta.ema(d["close"], length=21)
+            d[f"ema{config.TREND_FILTER_EMA}"] = ta.ema(
+                d["close"], length=config.TREND_FILTER_EMA
+            )
             d["rsi"] = ta.rsi(d["close"], length=14)
             d["atr"] = ta.atr(d["high"], d["low"], d["close"], length=14)
             d["vol_avg20"] = d["volume"].rolling(window=20).mean()
@@ -88,18 +91,23 @@ class SignalEngine:
         return df
 
     def evaluate_signals(
-        self, df: pd.DataFrame, sentiment_score: float
+        self, df: pd.DataFrame, sentiment_score: float, symbol: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Evaluate confluence model on the latest bar.
 
         Returns a signal dict with direction, confidence, individual signals, and ATR,
         or None if insufficient data.
         """
-        if df is None or len(df) < 25:
+        min_bars = 25
+        if config.TREND_FILTER_ENABLED:
+            min_bars = max(min_bars, config.TREND_FILTER_EMA + 5)
+        if df is None or len(df) < min_bars:
             return None
 
         df = self.calculate_indicators(df)
         latest = df.iloc[-1]
+        trend_ema_col = f"ema{config.TREND_FILTER_EMA}"
+        trend_ema = latest.get(trend_ema_col)
 
         if pd.isna(latest.get("vwap")) or pd.isna(latest.get("atr")):
             return None
@@ -116,12 +124,19 @@ class SignalEngine:
         if pd.isna(rsi) or pd.isna(ema9) or pd.isna(ema21) or pd.isna(vol_avg):
             return None
 
+        rsi_long_min = float(config.get_config_value(symbol, "rsi_long_min"))
+        rsi_short_max = float(config.get_config_value(symbol, "rsi_short_max"))
+        volume_multiplier = float(config.get_config_value(symbol, "volume_multiplier"))
+        sentiment_threshold = float(config.get_config_value(symbol, "sentiment_threshold"))
+        confluence_required = config.get_signal_confluence(symbol)
+        trade_directions = set(config.get_allowed_trade_directions(symbol))
+
         # Long signals
         long_vwap = close > vwap
         long_ema = ema9 > ema21
-        long_rsi = rsi > config.RSI_LONG_MIN
-        long_volume = volume > config.MIN_VOLUME_MULTIPLIER * vol_avg
-        long_sentiment = sentiment_score > config.SENTIMENT_THRESHOLD
+        long_rsi = rsi > rsi_long_min
+        long_volume = volume > volume_multiplier * vol_avg
+        long_sentiment = sentiment_score > sentiment_threshold
 
         long_signals = [long_vwap, long_ema, long_rsi, long_volume, long_sentiment]
         long_count = sum(long_signals)
@@ -129,9 +144,9 @@ class SignalEngine:
         # Short signals
         short_vwap = close < vwap
         short_ema = ema9 < ema21
-        short_rsi = rsi < config.RSI_SHORT_MAX
-        short_volume = volume > config.MIN_VOLUME_MULTIPLIER * vol_avg
-        short_sentiment = sentiment_score < (1 - config.SENTIMENT_THRESHOLD)
+        short_rsi = rsi < rsi_short_max
+        short_volume = volume > volume_multiplier * vol_avg
+        short_sentiment = sentiment_score < (1 - sentiment_threshold)
 
         short_signals = [short_vwap, short_ema, short_rsi, short_volume, short_sentiment]
         short_count = sum(short_signals)
@@ -143,6 +158,8 @@ class SignalEngine:
             "vwap": vwap,
             "ema9": ema9,
             "ema21": ema21,
+            trend_ema_col: trend_ema,
+            "trend_filter_blocked": False,
             "rsi": rsi,
             "volume": volume,
             "vol_avg20": vol_avg,
@@ -164,14 +181,48 @@ class SignalEngine:
             },
         }
 
-        if long_count >= config.SIGNAL_CONFLUENCE:
+        if "long" in trade_directions and long_count >= confluence_required:
             signal["direction"] = "long"
             signal["confidence"] = long_count
-        elif short_count >= config.SIGNAL_CONFLUENCE:
+        elif "short" in trade_directions and short_count >= confluence_required:
             signal["direction"] = "short"
             signal["confidence"] = short_count
         else:
             signal["confidence"] = max(long_count, short_count)
+
+        if (
+            config.TREND_FILTER_ENABLED
+            and signal["direction"] is not None
+        ):
+            if pd.isna(trend_ema):
+                logger.warning(
+                    "Trend filter: EMA(%d) unavailable (NaN) — blocking %s",
+                    config.TREND_FILTER_EMA, signal["direction"],
+                )
+                signal["direction"] = None
+                signal["trend_filter_blocked"] = True
+            else:
+                direction = signal["direction"]
+                if direction == "long" and close < float(trend_ema):
+                    logger.info(
+                        "Trend filter: blocked long — close=%.4f < EMA(%d)=%.4f",
+                        close, config.TREND_FILTER_EMA, float(trend_ema),
+                    )
+                    signal["direction"] = None
+                    signal["trend_filter_blocked"] = True
+                elif direction == "short" and close > float(trend_ema):
+                    logger.info(
+                        "Trend filter: blocked short — close=%.4f > EMA(%d)=%.4f",
+                        close, config.TREND_FILTER_EMA, float(trend_ema),
+                    )
+                    signal["direction"] = None
+                    signal["trend_filter_blocked"] = True
+                else:
+                    logger.info(
+                        "Trend filter: passed %s — close=%.4f %s EMA(%d)=%.4f",
+                        direction, close, ">" if direction == "long" else "<",
+                        config.TREND_FILTER_EMA, float(trend_ema),
+                    )
 
         return signal
 
@@ -190,7 +241,8 @@ class SignalEngine:
                 df = self.calculate_indicators(df)
                 latest = df.iloc[-1]
                 atr = latest.get("atr", 0)
-                if pd.notna(atr) and atr >= config.MIN_ATR:
+                min_atr = config.get_min_atr(symbol)
+                if pd.notna(atr) and atr >= min_atr:
                     qualified.append(symbol)
                     logger.info(
                         "Pre-market: %s qualifies — ATR=%.2f", symbol, atr
@@ -198,7 +250,7 @@ class SignalEngine:
                 else:
                     logger.info(
                         "Pre-market: %s filtered out — ATR=%.2f (min=%.2f)",
-                        symbol, atr if pd.notna(atr) else 0, config.MIN_ATR,
+                        symbol, atr if pd.notna(atr) else 0, min_atr,
                     )
             except Exception as e:
                 logger.error("Pre-market scan error for %s: %s", symbol, e)
