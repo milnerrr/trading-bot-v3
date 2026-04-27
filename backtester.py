@@ -502,6 +502,16 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Backtest trading strategy")
     parser.add_argument("--symbol", default="TSLA", help="Symbol to backtest")
+    parser.add_argument(
+        "--watchlist",
+        action="store_true",
+        help="Backtest all symbols in config.WATCHLIST in one process",
+    )
+    parser.add_argument(
+        "--portfolio-limit",
+        action="store_true",
+        help="When used with --watchlist, enforce a shared daily max-trades limit across all symbols",
+    )
     parser.add_argument("--days", type=int, default=30, help="Number of days to look back")
     parser.add_argument("--sentiment", type=float, default=0.6, help="Fixed sentiment score")
     args = parser.parse_args()
@@ -510,5 +520,44 @@ if __name__ == "__main__":
     start = end - timedelta(days=args.days)
 
     bt = Backtester()
-    results = bt.run(args.symbol, start, end, sentiment_score=args.sentiment)
-    bt.print_summary(results)
+    if args.watchlist:
+        symbols = list(config.WATCHLIST)
+        shared_daily_trades: Optional[Dict[str, int]] = {} if args.portfolio_limit else None
+        all_results: List[Dict[str, Any]] = []
+        total_trades = 0
+        total_pnl = 0.0
+        total_wins = 0
+        total_losses = 0
+
+        for symbol in symbols:
+            results = bt.run(
+                symbol,
+                start,
+                end,
+                sentiment_score=args.sentiment,
+                shared_daily_trades=shared_daily_trades,
+            )
+            all_results.append(results)
+            bt.print_summary(results)
+            if "error" in results:
+                continue
+            total_trades += int(results.get("total_trades", 0))
+            total_pnl += float(results.get("total_pnl", 0.0))
+            total_wins += int(results.get("wins", 0))
+            total_losses += int(results.get("losses", 0))
+
+        win_rate = (total_wins / total_trades) if total_trades else 0.0
+        print(f"\n{'='*60}")
+        print("Portfolio Summary (watchlist run)")
+        print(f"{'='*60}")
+        print(f"Symbols:       {', '.join(symbols)}")
+        print(f"Total Trades:  {total_trades}")
+        print(f"Wins/Losses:   {total_wins}/{total_losses}")
+        print(f"Win Rate:      {win_rate:.1%}")
+        print(f"Total P&L:     ${total_pnl:.2f}")
+        if args.portfolio_limit:
+            print(f"Shared dates tracked for cap: {len(shared_daily_trades or {})}")
+        print(f"{'='*60}\n")
+    else:
+        results = bt.run(args.symbol, start, end, sentiment_score=args.sentiment)
+        bt.print_summary(results)
