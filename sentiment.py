@@ -142,22 +142,27 @@ class SentimentAnalyzer:
             ticker = symbol or "?"
             ts_list = headline_timestamps or []
 
-            results = pipe(headlines, truncation=True, max_length=512)
+            results = pipe(
+                headlines,
+                truncation=True,
+                max_length=512,
+                return_all_scores=True,
+            )
             scores: List[float] = []
             for i, result in enumerate(results):
-                label_key = result["label"]
-                label = str(label_key).lower()
-                confidence = float(result["score"])
-                if label == "positive":
-                    norm = 0.5 + confidence * 0.5
-                elif label == "negative":
-                    norm = 0.5 - confidence * 0.5
-                else:
-                    norm = 0.5
-                scores.append(norm)
+                probs_by_label = {
+                    str(item.get("label", "")).strip().lower(): float(item.get("score", 0.0))
+                    for item in result
+                }
+                positive_prob = float(probs_by_label.get("positive", 0.0))
+                negative_prob = float(probs_by_label.get("negative", 0.0))
+                neutral_prob = float(probs_by_label.get("neutral", 0.0))
+                score = positive_prob
+                scores.append(score)
                 headline = headlines[i] if i < len(headlines) else ""
                 ts = ts_list[i] if i < len(ts_list) else "n/a"
-                passed = norm > threshold
+                long_passed = positive_prob >= threshold
+                short_passed = positive_prob <= (1.0 - threshold)
                 if _sentiment_debug_csv_enabled():
                     with open("sentiment_debug.csv", "a", newline="") as f:
                         writer = csv.writer(f)
@@ -166,13 +171,19 @@ class SentimentAnalyzer:
                                 ticker,
                                 ts,
                                 repr(headline[:120]),
-                                round(norm, 4),
-                                passed,
+                                round(score, 4),
+                                long_passed,
                             ]
                         )
                 print(
-                    f"[SENTIMENT] ticker={ticker} ts={ts} headline='{headline[:60]}' "
-                    f"label={label_key} score={confidence:.4f} threshold={threshold} pass={passed}"
+                    f"[SENTIMENT] ticker={ticker} headline='{headline[:60]}' "
+                    f"pos={positive_prob:.4f} neg={negative_prob:.4f} "
+                    f"direction=long pass={long_passed}"
+                )
+                print(
+                    f"[SENTIMENT] ticker={ticker} headline='{headline[:60]}' "
+                    f"pos={positive_prob:.4f} neg={negative_prob:.4f} "
+                    f"direction=short pass={short_passed}"
                 )
             neu = float(config.SENTIMENT_NEUTRAL_SCORE)
             avg_score = sum(scores) / len(scores) if scores else neu
@@ -186,8 +197,15 @@ class SentimentAnalyzer:
                 for i, (h, res) in enumerate(zip(headlines, results)):
                     if i >= 3:
                         break
+                    probs_by_label = {
+                        str(item.get("label", "")).strip().lower(): float(item.get("score", 0.0))
+                        for item in res
+                    }
+                    pos = float(probs_by_label.get("positive", 0.0))
+                    neg = float(probs_by_label.get("negative", 0.0))
+                    neu_prob = float(probs_by_label.get("neutral", 0.0))
                     print(
-                        f"  finbert[{i}] label={res['label']} score={res['score']:.4f} | {h[:80]}"
+                        f"  finbert[{i}] pos={pos:.4f} neg={neg:.4f} neutral={neu_prob:.4f} | {h[:80]}"
                     )
             return avg_score
         except Exception as e:
