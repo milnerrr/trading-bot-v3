@@ -5,6 +5,7 @@ Claude is called only when FinBERT returns ambiguous scores (0.4-0.6 range).
 Scores are cached for 5 minutes to avoid redundant API calls.
 """
 
+import csv
 import logging
 import os
 import time
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 def _sentiment_debug_enabled() -> bool:
     """Temporary diagnostics; set env SENTIMENT_DEBUG=1 to print headline & FinBERT details."""
     return os.getenv("SENTIMENT_DEBUG", "").strip().lower() in ("1", "true", "yes")
+
+
+def _sentiment_debug_csv_enabled() -> bool:
+    """Append per-headline rows to sentiment_debug.csv; set SENTIMENT_DEBUG_CSV=1."""
+    return os.getenv("SENTIMENT_DEBUG_CSV", "").strip().lower() in ("1", "true", "yes")
 
 
 def _article_timestamp_str(article: object) -> str:
@@ -128,7 +134,6 @@ class SentimentAnalyzer:
             return float(config.SENTIMENT_NEUTRAL_SCORE)
 
         try:
-            results = pipe(headlines, truncation=True, max_length=512)
             threshold = float(
                 config.get_config_value(symbol, "sentiment_threshold")
                 if symbol
@@ -136,6 +141,8 @@ class SentimentAnalyzer:
             )
             ticker = symbol or "?"
             ts_list = headline_timestamps or []
+
+            results = pipe(headlines, truncation=True, max_length=512)
             scores: List[float] = []
             for i, result in enumerate(results):
                 label_key = result["label"]
@@ -151,6 +158,18 @@ class SentimentAnalyzer:
                 headline = headlines[i] if i < len(headlines) else ""
                 ts = ts_list[i] if i < len(ts_list) else "n/a"
                 passed = norm > threshold
+                if _sentiment_debug_csv_enabled():
+                    with open("sentiment_debug.csv", "a", newline="") as f:
+                        writer = csv.writer(f)
+                        writer.writerow(
+                            [
+                                ticker,
+                                ts,
+                                repr(headline[:120]),
+                                round(norm, 4),
+                                passed,
+                            ]
+                        )
                 print(
                     f"[SENTIMENT] ticker={ticker} ts={ts} headline='{headline[:60]}' "
                     f"label={label_key} score={confidence:.4f} threshold={threshold} pass={passed}"
