@@ -142,27 +142,30 @@ class SentimentAnalyzer:
             ticker = symbol or "?"
             ts_list = headline_timestamps or []
 
-            results = pipe(
-                headlines,
-                truncation=True,
-                max_length=512,
-                return_all_scores=True,
-            )
+            results = pipe(headlines, truncation=True, max_length=512)
             scores: List[float] = []
             for i, result in enumerate(results):
-                probs_by_label = {
-                    str(item.get("label", "")).strip().lower(): float(item.get("score", 0.0))
-                    for item in result
-                }
-                positive_prob = float(probs_by_label.get("positive", 0.0))
-                negative_prob = float(probs_by_label.get("negative", 0.0))
-                neutral_prob = float(probs_by_label.get("neutral", 0.0))
-                score = positive_prob
-                scores.append(score)
+                label_key = result["label"]
+                label = str(label_key).strip().lower()
+                score = float(result["score"])
                 headline = headlines[i] if i < len(headlines) else ""
                 ts = ts_list[i] if i < len(ts_list) else "n/a"
-                long_passed = positive_prob >= threshold
-                short_passed = positive_prob <= (1.0 - threshold)
+
+                # Confidence-floor gating:
+                # - Long: positive + high confidence
+                # - Short: negative + high confidence
+                # - Neutral or low-confidence => blocked for both directions
+                long_passed = label == "positive" and score >= threshold
+                short_passed = label == "negative" and score >= threshold
+
+                if long_passed:
+                    sentiment_value = 1.0
+                elif short_passed:
+                    sentiment_value = 0.0
+                else:
+                    sentiment_value = float(config.SENTIMENT_NEUTRAL_SCORE)
+                scores.append(sentiment_value)
+
                 if _sentiment_debug_csv_enabled():
                     with open("sentiment_debug.csv", "a", newline="") as f:
                         writer = csv.writer(f)
@@ -176,14 +179,14 @@ class SentimentAnalyzer:
                             ]
                         )
                 print(
-                    f"[SENTIMENT] ticker={ticker} headline='{headline[:60]}' "
-                    f"pos={positive_prob:.4f} neg={negative_prob:.4f} "
-                    f"direction=long pass={long_passed}"
+                    f"[SENTIMENT] ticker={ticker} direction=long headline='{headline[:60]}' "
+                    f"label={label} score={score:.4f} threshold={threshold:.4f} "
+                    f"pass={long_passed}"
                 )
                 print(
-                    f"[SENTIMENT] ticker={ticker} headline='{headline[:60]}' "
-                    f"pos={positive_prob:.4f} neg={negative_prob:.4f} "
-                    f"direction=short pass={short_passed}"
+                    f"[SENTIMENT] ticker={ticker} direction=short headline='{headline[:60]}' "
+                    f"label={label} score={score:.4f} threshold={threshold:.4f} "
+                    f"pass={short_passed}"
                 )
             neu = float(config.SENTIMENT_NEUTRAL_SCORE)
             avg_score = sum(scores) / len(scores) if scores else neu
@@ -197,15 +200,10 @@ class SentimentAnalyzer:
                 for i, (h, res) in enumerate(zip(headlines, results)):
                     if i >= 3:
                         break
-                    probs_by_label = {
-                        str(item.get("label", "")).strip().lower(): float(item.get("score", 0.0))
-                        for item in res
-                    }
-                    pos = float(probs_by_label.get("positive", 0.0))
-                    neg = float(probs_by_label.get("negative", 0.0))
-                    neu_prob = float(probs_by_label.get("neutral", 0.0))
+                    lbl = str(res.get("label", "")).strip().lower()
+                    sc = float(res.get("score", 0.0))
                     print(
-                        f"  finbert[{i}] pos={pos:.4f} neg={neg:.4f} neutral={neu_prob:.4f} | {h[:80]}"
+                        f"  finbert[{i}] label={lbl} score={sc:.4f} | {h[:80]}"
                     )
             return avg_score
         except Exception as e:
