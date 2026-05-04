@@ -1,7 +1,7 @@
 """Technical indicator logic — VWAP, EMA, RSI, ATR, Volume confluence model."""
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import pandas_ta_classic as ta
@@ -13,6 +13,101 @@ import config
 from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
+
+try:
+    import talib
+
+    TALIB_AVAILABLE = True
+except ImportError:
+    talib = None  # type: ignore[misc, assignment]
+    TALIB_AVAILABLE = False
+
+# Log TA-Lib missing at most once per process (backtests call ADX every bar).
+_talib_unavailable_logged = False
+
+
+def _min_bars_required(symbol: Optional[str]) -> int:
+    """Bars needed for EMA trend filter and optional TA-Lib ADX."""
+    n = 25
+    if config.TREND_FILTER_ENABLED:
+        n = max(n, config.TREND_FILTER_EMA + 5)
+    if bool(config.get_config_value(symbol, "use_talib")):
+        mode = str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+        if mode == "adx":
+            adx_p = int(config.get_config_value(symbol, "adx_period"))
+            n = max(n, adx_p * 2 + 5)
+    return n
+
+
+def _compute_talib_adx(
+    df: pd.DataFrame,
+    symbol: Optional[str],
+) -> Tuple[Optional[float], bool]:
+    """Return (latest_adx_value_or_None, pass_vs_threshold). On failure, (None, False)."""
+    use = bool(config.get_config_value(symbol, "use_talib"))
+    mode = str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+    if not use or mode != "adx":
+        return None, False
+    period = int(config.get_config_value(symbol, "adx_period"))
+    adx_min = float(config.get_config_value(symbol, "adx_min"))
+
+    if not TALIB_AVAILABLE:
+        global _talib_unavailable_logged
+        if not _talib_unavailable_logged:
+            _talib_unavailable_logged = True
+            logger.warning(
+                "TA-Lib not installed — talib_adx treated as False for all symbols "
+                "(install TA-Lib C library + Python bindings; this message is shown once per run)",
+            )
+        return None, False
+
+    try:
+        high = df["high"].astype(float).values
+        low = df["low"].astype(float).values
+        close = df["close"].astype(float).values
+        adx_series = talib.ADX(high, low, close, timeperiod=period)
+        last = float(adx_series[-1])
+        if pd.isna(last):
+            logger.warning("ADX is NaN for %s — talib_adx treated as False", symbol or "?")
+            return None, False
+        ok = last >= adx_min
+        return last, ok
+    except Exception as e:
+        logger.warning(
+            "ADX computation failed for %s: %s — talib_adx treated as False",
+            symbol or "?",
+            e,
+        )
+        return None, False
+
+
+def _log_confluence_debug(
+    symbol: Optional[str],
+    direction: str,
+    checks: Dict[str, bool],
+    passed: int,
+    total_slots: int,
+    required: int,
+    adx_value: Optional[float],
+    use_talib_adx: bool,
+) -> None:
+    chk = {k: bool(v) for k, v in checks.items()}
+    adx_str = (
+        f"{adx_value:.4f}"
+        if adx_value is not None and pd.notna(adx_value)
+        else "n/a"
+    )
+    logger.debug(
+        "confluence candidate symbol=%s direction=%s checks=%s passed=%d/%d required=%d talib_adx_enabled=%s adx=%s",
+        symbol or "?",
+        direction,
+        chk,
+        passed,
+        total_slots,
+        required,
+        use_talib_adx,
+        adx_str,
+    )
 
 
 class SignalEngine:
@@ -98,9 +193,7 @@ class SignalEngine:
         Returns a signal dict with direction, confidence, individual signals, and ATR,
         or None if insufficient data.
         """
-        min_bars = 25
-        if config.TREND_FILTER_ENABLED:
-            min_bars = max(min_bars, config.TREND_FILTER_EMA + 5)
+        min_bars = _min_bars_required(symbol)
         if df is None or len(df) < min_bars:
             return None
 
@@ -128,28 +221,66 @@ class SignalEngine:
         rsi_short_max = float(config.get_config_value(symbol, "rsi_short_max"))
         volume_multiplier = float(config.get_config_value(symbol, "volume_multiplier"))
         sentiment_threshold = float(config.get_config_value(symbol, "sentiment_threshold"))
-        confluence_required = config.get_signal_confluence(symbol)
+        confluence_required = int(config.get_signal_confluence(symbol))
         trade_directions = set(config.get_allowed_trade_directions(symbol))
 
-        # Long signals
+        use_talib = bool(config.get_config_value(symbol, "use_talib"))
+        talib_mode = str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+        use_talib_adx = use_talib and talib_mode == "adx"
+        adx_value: Optional[float]
+        talib_adx_pass: bool
+        adx_value, talib_adx_pass = _compute_talib_adx(df, symbol)
+
+        confluence_total_slots = config.get_confluence_max_slots(symbol)
+
+        # --- Long: explicit checks (VWAP, EMA cross, RSI, volume, sentiment [, TA-Lib ADX])
         long_vwap = close > vwap
-        long_ema = ema9 > ema21
+        long_ema_cross = ema9 > ema21
         long_rsi = rsi > rsi_long_min
         long_volume = volume > volume_multiplier * vol_avg
         long_sentiment = sentiment_score > sentiment_threshold
 
-        long_signals = [long_vwap, long_ema, long_rsi, long_volume, long_sentiment]
-        long_count = sum(long_signals)
+        long_signals: Dict[str, bool] = {
+            "vwap": long_vwap,
+            "ema_cross": long_ema_cross,
+            "rsi": long_rsi,
+            "volume": long_volume,
+        }
+        if config.USE_SENTIMENT:
+            long_signals["sentiment"] = long_sentiment
+        if use_talib_adx:
+            long_signals["talib_adx"] = talib_adx_pass
 
-        # Short signals
+        long_count = sum(long_signals.values())
+
+        # --- Short
         short_vwap = close < vwap
-        short_ema = ema9 < ema21
+        short_ema_cross = ema9 < ema21
         short_rsi = rsi < rsi_short_max
         short_volume = volume > volume_multiplier * vol_avg
         short_sentiment = sentiment_score < (1 - sentiment_threshold)
 
-        short_signals = [short_vwap, short_ema, short_rsi, short_volume, short_sentiment]
-        short_count = sum(short_signals)
+        short_signals: Dict[str, bool] = {
+            "vwap": short_vwap,
+            "ema_cross": short_ema_cross,
+            "rsi": short_rsi,
+            "volume": short_volume,
+        }
+        if config.USE_SENTIMENT:
+            short_signals["sentiment"] = short_sentiment
+        if use_talib_adx:
+            short_signals["talib_adx"] = talib_adx_pass
+
+        short_count = sum(short_signals.values())
+
+        _log_confluence_debug(
+            symbol, "long", long_signals, long_count, confluence_total_slots, confluence_required,
+            adx_value if use_talib_adx else None, use_talib_adx,
+        )
+        _log_confluence_debug(
+            symbol, "short", short_signals, short_count, confluence_total_slots, confluence_required,
+            adx_value if use_talib_adx else None, use_talib_adx,
+        )
 
         signal: Dict[str, Any] = {
             "direction": None,
@@ -165,20 +296,11 @@ class SignalEngine:
             "vol_avg20": vol_avg,
             "atr": atr,
             "sentiment": sentiment_score,
-            "long_signals": {
-                "vwap": long_vwap,
-                "ema_cross": long_ema,
-                "rsi": long_rsi,
-                "volume": long_volume,
-                "sentiment": long_sentiment,
-            },
-            "short_signals": {
-                "vwap": short_vwap,
-                "ema_cross": short_ema,
-                "rsi": short_rsi,
-                "volume": short_volume,
-                "sentiment": short_sentiment,
-            },
+            "adx": adx_value,
+            "confluence_total_slots": confluence_total_slots,
+            "confluence_required": confluence_required,
+            "long_signals": long_signals,
+            "short_signals": short_signals,
         }
 
         if "long" in trade_directions and long_count >= confluence_required:

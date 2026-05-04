@@ -1,4 +1,5 @@
 alpaca-py
+TA-Lib
 pandas-ta-classic
 transformers
 torch

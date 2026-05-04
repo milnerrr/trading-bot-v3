@@ -40,7 +40,7 @@ def test_pdt_limit():
 
 
 def test_signal_confluence():
-    assert 1 <= config.SIGNAL_CONFLUENCE <= 5
+    assert 1 <= config.SIGNAL_CONFLUENCE <= 6
 
 
 def test_atr_exit_multipliers():

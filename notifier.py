@@ -68,6 +68,7 @@ class Notifier:
         confidence: int = 0,
         close: Optional[float] = None,
         rsi: Optional[float] = None,
+        confluence_total_slots: Optional[int] = None,
     ) -> None:
         """Alert on each symbol assessment and whether a trade was taken."""
         normalized_decision = decision.lower()
@@ -79,9 +80,10 @@ class Notifier:
         )
         embed.add_embed_field(name="Decision", value=normalized_decision.upper(), inline=True)
         embed.add_embed_field(name="Direction", value=(direction or "none").upper(), inline=True)
+        slots = confluence_total_slots if confluence_total_slots is not None else config.get_confluence_max_slots(symbol)
         embed.add_embed_field(name="Confluence", value=f"{confidence}/{confluence_required}", inline=True)
-        embed.add_embed_field(name="Long Signals", value=f"{long_count}/5", inline=True)
-        embed.add_embed_field(name="Short Signals", value=f"{short_count}/5", inline=True)
+        embed.add_embed_field(name="Long Signals", value=f"{long_count}/{slots}", inline=True)
+        embed.add_embed_field(name="Short Signals", value=f"{short_count}/{slots}", inline=True)
         embed.add_embed_field(name="Sentiment", value=f"{sentiment:.2f}", inline=True)
         if close is not None:
             embed.add_embed_field(name="Price", value=f"${close:.2f}", inline=True)
@@ -117,7 +119,10 @@ class Notifier:
         embed.add_embed_field(name="Evaluated each 5 minutes", value=eval_str, inline=False)
         embed.add_embed_field(name="Configured watchlist", value=watch_str, inline=False)
         embed.add_embed_field(name="Symbol count", value=str(len(active)), inline=True)
-        embed.set_footer(text=f"Mode: {config.MODE} | Confluence ≥{config.SIGNAL_CONFLUENCE}/5 to enter")
+        max_slots = config.get_confluence_max_slots(None)
+        embed.set_footer(
+            text=f"Mode: {config.MODE} | Confluence ≥{config.SIGNAL_CONFLUENCE}/{max_slots} to enter"
+        )
         embed.set_timestamp()
         self._send(embed)
         logger.info(

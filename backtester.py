@@ -1,5 +1,6 @@
 """Offline strategy validation — replay historical bars through the signal engine."""
 
+import json
 import logging
 import os
 import shelve
@@ -14,11 +15,65 @@ from alpaca.data.requests import NewsRequest, StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 
 import config
+from backtest_diagnostics import (
+    REJECT_ATR_BELOW_THRESHOLD,
+    REJECT_DAILY_CAP,
+    REJECT_INSUFFICIENT_CONFLUENCE,
+    REJECT_MISSING_INDICATOR_DATA,
+    REJECT_NONE,
+    REJECT_PDT,
+    REJECT_POSITION_OPEN,
+    REJECT_SUPERSEDED,
+    REJECT_TRADE_DIRECTION_DISABLED,
+    REJECT_TREND_FILTER,
+    BacktestSignalDiagnostics,
+    format_signal_check_line,
+    format_signal_check_minimal,
+    merge_diagnostic_dicts,
+    print_diagnostics_summary_block,
+    extract_side_flags,
+    _vol_ratio,
+)
 from signal_engine import SignalEngine
 from sentiment import SentimentAnalyzer, _news_articles_from_response
 from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
+
+
+def _backtest_side_decision(
+    side: str,
+    long_c: int,
+    short_c: int,
+    required: int,
+    allowed: set,
+    trend_blocked: bool,
+    final_dir: Optional[str],
+    trade_opened: bool,
+    open_side: Optional[str],
+    atr: float,
+    min_atr: float,
+) -> Tuple[str, str]:
+    """Per-side ENTER/REJECT for logging (mirrors backtester entry rules, not the engine)."""
+    if side not in allowed:
+        return "REJECT", REJECT_TRADE_DIRECTION_DISABLED
+    if trend_blocked:
+        return "REJECT", REJECT_TREND_FILTER
+    pc = long_c if side == "long" else short_c
+    oc = short_c if side == "long" else long_c
+    if pc < required:
+        return "REJECT", REJECT_INSUFFICIENT_CONFLUENCE
+    if trade_opened and open_side == side:
+        return "ENTER", REJECT_NONE
+    if trade_opened and open_side != side:
+        if oc >= required:
+            return "REJECT", REJECT_SUPERSEDED
+        return "REJECT", REJECT_INSUFFICIENT_CONFLUENCE
+    if final_dir == side and atr < min_atr:
+        return "REJECT", REJECT_ATR_BELOW_THRESHOLD
+    if final_dir and final_dir != side and pc >= required:
+        return "REJECT", REJECT_SUPERSEDED
+    return "REJECT", REJECT_INSUFFICIENT_CONFLUENCE
 
 
 class BacktestTrade:
@@ -108,6 +163,18 @@ class Backtester:
             "backtest_logs",
             "sentiment_cache",
         )
+
+    def _strategy_config_summary(self, symbol: str) -> Dict[str, Any]:
+        """Snapshot of confluence / TA-Lib settings used for this backtest symbol."""
+        return {
+            "signal_confluence": config.get_signal_confluence(symbol),
+            "use_talib": bool(config.get_config_value(symbol, "use_talib")),
+            "talib_confirmation_mode": str(
+                config.get_config_value(symbol, "talib_confirmation_mode")
+            ),
+            "adx_period": int(config.get_config_value(symbol, "adx_period")),
+            "adx_min": float(config.get_config_value(symbol, "adx_min")),
+        }
 
     def download_bars(
         self, symbol: str, start: datetime, end: datetime
@@ -224,7 +291,7 @@ class Backtester:
                 if cache_key in cache:
                     score = float(cache[cache_key])
                 else:
-                    score = float(self.sentiment._score_finbert(headlines))
+                    score = float(self.sentiment._score_finbert(headlines, symbol))
                     if 0.4 <= score <= 0.6:
                         score = float(self.sentiment._score_claude(headlines, symbol))
                     cache[cache_key] = score
@@ -279,7 +346,7 @@ class Backtester:
         symbol: str,
         start: datetime,
         end: datetime,
-        sentiment_score: float = 0.6,
+        sentiment_score: Optional[float] = None,
         shared_daily_trades: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """Run backtest for a single symbol over a date range.
@@ -288,7 +355,8 @@ class Backtester:
             symbol: Ticker to backtest.
             start: Start datetime.
             end: End datetime.
-            sentiment_score: Fixed sentiment score (no live news in backtest).
+            sentiment_score: Fallback / fixed score for bars without aligned news.
+                Defaults to ``config.SENTIMENT_NEUTRAL_SCORE`` (matches live no-news).
             shared_daily_trades: Optional shared date->entry-count mapping.
                 Pass the same dict across multiple symbol runs to enforce
                 MAX_TRADES_PER_DAY globally (portfolio-level) in backtests.
@@ -296,42 +364,81 @@ class Backtester:
         Returns:
             Summary dict with stats and trade log.
         """
+        if sentiment_score is None:
+            sentiment_score = float(config.SENTIMENT_NEUTRAL_SCORE)
+        else:
+            sentiment_score = float(sentiment_score)
+
         logger.info("Backtesting %s from %s to %s", symbol, start, end)
 
         df = self.download_bars(symbol, start, end)
-        _min_len = max(30, config.TREND_FILTER_EMA + 10)
+        adx_extra = 0
+        if bool(config.get_config_value(symbol, "use_talib")):
+            if str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower() == "adx":
+                adx_extra = int(config.get_config_value(symbol, "adx_period")) * 2 + 10
+        _min_len = max(30, config.TREND_FILTER_EMA + 10, adx_extra)
         if df is None or len(df) < _min_len:
-            return {"error": "Insufficient data"}
+            return {
+                "error": "Insufficient data",
+                "strategy": self._strategy_config_summary(symbol),
+                "signal_diagnostics": None,
+            }
 
         df = self.signal_engine.calculate_indicators(df)
         df = self._normalize_bar_timestamps(df)
         df = df.sort_values("timestamp").reset_index(drop=True)
 
-        try:
-            news_df = self._download_historical_news_sentiment(symbol, start, end)
-            sentiment_by_bar = self._align_news_sentiment_to_bars(df, news_df, sentiment_score)
+        if not config.USE_SENTIMENT:
+            sentiment_by_bar = pd.Series(
+                [sentiment_score] * len(df), index=df.index, dtype=float
+            )
             logger.info(
-                "Historical news loaded for %s: %d articles across %d bars",
-                symbol,
-                len(news_df),
-                len(df),
-            )
-        except Exception as e:
-            logger.warning(
-                "Historical news sentiment failed for %s (%s). Falling back to fixed score %.2f.",
-                symbol,
-                e,
+                "USE_SENTIMENT=false — skipping historical news; using fixed score %.2f for %s",
                 sentiment_score,
+                symbol,
             )
-            sentiment_by_bar = pd.Series([sentiment_score] * len(df), index=df.index, dtype=float)
+        else:
+            try:
+                news_df = self._download_historical_news_sentiment(symbol, start, end)
+                sentiment_by_bar = self._align_news_sentiment_to_bars(
+                    df, news_df, sentiment_score
+                )
+                logger.info(
+                    "Historical news loaded for %s: %d articles across %d bars",
+                    symbol,
+                    len(news_df),
+                    len(df),
+                )
+            except Exception as e:
+                logger.warning(
+                    "Historical news sentiment failed for %s (%s). Falling back to fixed score %.2f.",
+                    symbol,
+                    e,
+                    sentiment_score,
+                )
+                sentiment_by_bar = pd.Series(
+                    [sentiment_score] * len(df), index=df.index, dtype=float
+                )
 
         trades: List[BacktestTrade] = []
         open_trade: Optional[BacktestTrade] = None
         day_trade_dates: List[str] = []  # PDT tracking
         daily_trades: Dict[str, int] = shared_daily_trades if shared_daily_trades is not None else {}  # date -> count
 
-        # Enough history for EMA(50) and the signal engine (see config.TREND_FILTER_EMA)
-        lookback = max(25, config.TREND_FILTER_EMA + 5)
+        diag = BacktestSignalDiagnostics(
+            config.BACKTEST_VERBOSE_SIGNALS,
+            config.BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER,
+        )
+
+        # Enough history for EMA(50), optional TA-Lib ADX, and the signal engine
+        adx_lookback = 0
+        if bool(config.get_config_value(symbol, "use_talib")):
+            if str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower() == "adx":
+                adx_lookback = int(config.get_config_value(symbol, "adx_period")) * 2 + 10
+        lookback = max(25, config.TREND_FILTER_EMA + 5, adx_lookback)
+
+        min_atr_sym = float(config.get_min_atr(symbol))
+        vol_mult_cfg = float(config.get_config_value(symbol, "volume_multiplier"))
 
         for i in range(lookback, len(df)):
             bar = df.iloc[i]
@@ -339,7 +446,7 @@ class Backtester:
             bar_date = str(bar_time.date()) if hasattr(bar_time, "date") else ""
             high = bar["high"]
             low = bar["low"]
-            close = bar["close"]
+            close = float(bar["close"])
 
             # Check exit for open trade
             if open_trade is not None:
@@ -350,6 +457,12 @@ class Backtester:
                     if entry_date == bar_date:
                         day_trade_dates.append(bar_date)
                     open_trade = None
+                if diag.enabled and diag._can_log(symbol):
+                    diag.log_line(
+                        symbol,
+                        format_signal_check_minimal(bar_time, symbol, REJECT_POSITION_OPEN),
+                    )
+                    diag.record_bar_outcome(symbol, REJECT_POSITION_OPEN)
                 continue
 
             # PDT check: count day trades in last 5 unique dates
@@ -357,11 +470,23 @@ class Backtester:
             # Count unique dates with day trades in last 5 trading days
             rolling_count = len([d for d in recent_dates if d >= str((bar_time - timedelta(days=7)).date())])
             if rolling_count >= config.MAX_DAY_TRADES_ROLLING_5_DAYS:
+                if diag.enabled and diag._can_log(symbol):
+                    diag.log_line(
+                        symbol,
+                        format_signal_check_minimal(bar_time, symbol, REJECT_PDT),
+                    )
+                    diag.record_bar_outcome(symbol, REJECT_PDT)
                 continue
 
             # Max trades per day (count entries opened on this date)
             today_count = daily_trades.get(bar_date, 0)
             if today_count >= config.MAX_TRADES_PER_DAY:
+                if diag.enabled and diag._can_log(symbol):
+                    diag.log_line(
+                        symbol,
+                        format_signal_check_minimal(bar_time, symbol, REJECT_DAILY_CAP),
+                    )
+                    diag.record_bar_outcome(symbol, REJECT_DAILY_CAP)
                 continue
 
             # Evaluate signal using preceding bars
@@ -372,16 +497,106 @@ class Backtester:
                 symbol=symbol,
             )
 
+            diag.record_eval_stats(symbol, signal)
+
+            allowed = set(config.get_allowed_trade_directions(symbol))
+
+            if signal is None:
+                if diag.enabled and diag._can_log(symbol):
+                    diag.log_line(
+                        symbol,
+                        format_signal_check_minimal(bar_time, symbol, REJECT_MISSING_INDICATOR_DATA),
+                    )
+                    diag.record_bar_outcome(symbol, REJECT_MISSING_INDICATOR_DATA)
+                continue
+
+            trend_blocked = bool(signal.get("trend_filter_blocked"))
+            final_dir = signal.get("direction")
+            atr = float(signal["atr"])
+            rsi_val = float(signal["rsi"])
+            sentiment_v = float(signal["sentiment"])
+            adx_v = signal.get("adx")
+            vol_avg = signal["vol_avg20"]
+            volume = float(signal["volume"])
+            vr = _vol_ratio(volume, vol_avg)
+            long_c = int(sum(signal["long_signals"].values()))
+            short_c = int(sum(signal["short_signals"].values()))
+            req = int(signal["confluence_required"])
+            atr_ok = atr >= min_atr_sym
+            trade_opened = bool(final_dir) and atr_ok
+
+            open_side: Optional[str] = final_dir if trade_opened else None
+
+            for side in ("long", "short"):
+                sig_map = signal[f"{side}_signals"]
+                rsi_b, vol_b, sent_b, directional_b, talib_b = extract_side_flags(sig_map)
+                pc = long_c if side == "long" else short_c
+                dec, rreason = _backtest_side_decision(
+                    side,
+                    long_c,
+                    short_c,
+                    req,
+                    allowed,
+                    trend_blocked,
+                    final_dir,
+                    trade_opened,
+                    open_side,
+                    atr,
+                    min_atr_sym,
+                )
+                diag.by_ticker[symbol].record_row_components(
+                    side,
+                    rsi_b,
+                    vol_b,
+                    sent_b,
+                    directional_b,
+                    atr_ok,
+                    talib_b,
+                )
+                if diag.enabled and diag._can_log(symbol):
+                    line = format_signal_check_line(
+                        ts=bar_time,
+                        ticker=symbol,
+                        direction=side,
+                        close=close,
+                        atr=atr,
+                        rsi_val=rsi_val,
+                        sentiment=sentiment_v,
+                        vol_ratio=vr,
+                        adx=adx_v if adx_v is not None and pd.notna(adx_v) else None,
+                        signal_rsi=rsi_b,
+                        signal_volume=vol_b,
+                        signal_sentiment=sent_b,
+                        signal_atr=atr_ok,
+                        signal_directional=directional_b,
+                        signal_talib_adx=talib_b,
+                        passed=pc,
+                        required=req,
+                        decision=dec,
+                        reject_reason=rreason if dec == "REJECT" else REJECT_NONE,
+                        volume_multiplier=vol_mult_cfg,
+                    )
+                    diag.log_line(symbol, line)
+
+            if not trade_opened:
+                if trend_blocked:
+                    primary = REJECT_TREND_FILTER
+                elif final_dir is None:
+                    primary = REJECT_INSUFFICIENT_CONFLUENCE
+                elif final_dir is not None and atr < min_atr_sym:
+                    primary = REJECT_ATR_BELOW_THRESHOLD
+                else:
+                    primary = REJECT_INSUFFICIENT_CONFLUENCE
+                diag.record_bar_outcome(symbol, primary)
+
             if signal is None or signal["direction"] is None:
                 continue
 
-            atr = signal["atr"]
-            if atr < config.get_min_atr(symbol):
+            if atr < min_atr_sym:
                 continue
 
             direction = signal["direction"]
             price = close
-            confluence = int(signal.get("confidence", 0))
             frac = config.get_position_size_pct(symbol)
             qty = max(int((self.capital * frac) / price), 1)
 
@@ -393,6 +608,8 @@ class Backtester:
             else:
                 stop = round(price + atr * stop_mult, 2)
                 target = round(price - atr * target_mult, 2)
+
+            diag.record_entry_accept(symbol, int(signal.get("confidence", 0)), req)
 
             open_trade = BacktestTrade(
                 symbol=symbol,
@@ -414,6 +631,7 @@ class Backtester:
 
         self.trades = trades
         return self._compute_summary(
+            trades, symbol, start, end, signal_diagnostics=diag.to_dict()
             trades,
             symbol,
             start,
@@ -427,12 +645,14 @@ class Backtester:
         symbol: str,
         start: datetime,
         end: datetime,
+        *,
+        signal_diagnostics: Optional[Dict[str, Any]] = None,
         strategy_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Compute summary statistics from a list of backtest trades."""
         strategy_config = strategy_config or self._strategy_config_for_symbol(symbol)
         if not trades:
-            return {
+            out: Dict[str, Any] = {
                 "symbol": symbol,
                 "start": str(start),
                 "end": str(end),
@@ -444,7 +664,11 @@ class Backtester:
                 "total_pnl": 0.0,
                 "max_drawdown": 0.0,
                 "trade_log": [],
+                "strategy": self._strategy_config_summary(symbol),
             }
+            if signal_diagnostics is not None:
+                out["signal_diagnostics"] = signal_diagnostics
+            return out
 
         pnls = [t.pnl for t in trades]
         wins = [p for p in pnls if p > 0]
@@ -493,7 +717,10 @@ class Backtester:
             "avg_pnl": round(total_pnl / len(trades), 2),
             "max_drawdown": round(max_drawdown, 2),
             "trade_log": trade_log,
+            "strategy": self._strategy_config_summary(symbol),
         }
+        if signal_diagnostics is not None:
+            summary["signal_diagnostics"] = signal_diagnostics
 
         logger.info("Backtest complete: %d trades, %.1f%% win rate, P&L=$%.2f, MaxDD=$%.2f",
                      summary["total_trades"], summary["win_rate"] * 100,
@@ -505,6 +732,14 @@ class Backtester:
         print(f"\n{'='*60}")
         print(f"Backtest: {summary.get('symbol', '?')} | {summary.get('start', '')} → {summary.get('end', '')}")
         print(f"{'='*60}")
+        strat = summary.get("strategy") or {}
+        if strat:
+            print("Strategy config:")
+            print(f"  signal_confluence:    {strat.get('signal_confluence')}")
+            print(f"  use_talib:            {strat.get('use_talib')}")
+            print(f"  talib mode:           {strat.get('talib_confirmation_mode')}")
+            print(f"  adx_period / adx_min: {strat.get('adx_period')} / {strat.get('adx_min')}")
+            print(f"{'-'*60}")
         print(f"Total Trades:  {summary.get('total_trades', 0)}")
         print(f"Wins:          {summary.get('wins', 0)}")
         print(f"Losses:        {summary.get('losses', 0)}")
@@ -534,6 +769,13 @@ class Backtester:
                 pnl_str = f"+${t['pnl']:.2f}" if t["pnl"] >= 0 else f"-${abs(t['pnl']):.2f}"
                 print(f"  {t['side']:5s} {t['symbol']} @ ${t['entry_price']:.2f} → "
                       f"${t['exit_price']:.2f} | {pnl_str:>10s} | {t['exit_reason']}")
+
+        sd = summary.get("signal_diagnostics")
+        if sd and sd.get("tickers"):
+            print(f"\n{'Signal diagnostics summary':^60}")
+            print(f"{'-'*60}")
+            print(json.dumps(sd, indent=2, default=str))
+            print(f"{'-'*60}")
         print()
 
 
@@ -553,7 +795,12 @@ if __name__ == "__main__":
         help="When used with --watchlist, enforce a shared daily max-trades limit across all symbols",
     )
     parser.add_argument("--days", type=int, default=30, help="Number of days to look back")
-    parser.add_argument("--sentiment", type=float, default=0.6, help="Fixed sentiment score")
+    parser.add_argument(
+        "--sentiment",
+        type=float,
+        default=float(config.SENTIMENT_NEUTRAL_SCORE),
+        help=f"Fallback sentiment when bar has no aligned news (default: {config.SENTIMENT_NEUTRAL_SCORE}, matches live no-news)",
+    )
     args = parser.parse_args()
 
     end = datetime.utcnow()
@@ -598,6 +845,18 @@ if __name__ == "__main__":
         if args.portfolio_limit:
             print(f"Shared dates tracked for cap: {len(shared_daily_trades or {})}")
         print(f"{'='*60}\n")
+
+        diag_payloads = [
+            r.get("signal_diagnostics")
+            for r in all_results
+            if r.get("signal_diagnostics")
+        ]
+        if diag_payloads:
+            merged = merge_diagnostic_dicts(diag_payloads)
+            print_diagnostics_summary_block(
+                "Portfolio signal diagnostics (aggregated across symbols)",
+                merged,
+            )
     else:
         results = bt.run(args.symbol, start, end, sentiment_score=args.sentiment)
         bt.print_summary(results)

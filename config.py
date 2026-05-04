@@ -41,7 +41,7 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 # === INSTRUMENT UNIVERSE ===
-WATCHLIST = ["TSLA", "NVDA", "AMZN", "AAPL"]
+WATCHLIST = ["TSLA", "AMZN", "AAPL", "NVDA"]
 # WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
 # === PER-TICKER STRATEGY SETTINGS ===
@@ -52,18 +52,26 @@ WATCHLIST = ["TSLA", "NVDA", "AMZN", "AAPL"]
 # - min_atr: minimum ATR required to trade
 # - volume_multiplier: minimum volume vs rolling average
 # - position_size_pct: fraction of CAPITAL_USD to deploy
-# - signal_confluence: minimum passing signals out of 5
+# - signal_confluence: minimum passing signals (see get_confluence_max_slots for slot count)
+# - use_talib / talib_confirmation_mode / adx_*: optional TA-Lib confirmation (see signal_engine)
 # - trade_directions: allowed directions for this symbol
+_USE_SENTIMENT_RAW = (os.getenv("USE_SENTIMENT") or "true").strip().lower()
+USE_SENTIMENT = _USE_SENTIMENT_RAW not in ("0", "false", "no", "off")
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "stop_atr_mult": 1.0,
     "target_atr_mult": 2.0,
     "rsi_long_min": 58,
     "rsi_short_max": 42,
-    "sentiment_threshold": 0.65,
+    "sentiment_threshold": 0.60,
     "min_atr": 2.00,
     "volume_multiplier": 1.5,
     "position_size_pct": 0.10,
-    "signal_confluence": 4,
+    "signal_confluence": 5,
+    "use_talib": True,
+    "talib_confirmation_mode": "adx",
+    "adx_period": 14,
+    "adx_min": 20.0,
     "trade_directions": ["long", "short"],
 }
 
@@ -73,11 +81,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "AMZN": {
@@ -85,11 +93,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "TSLA": {
@@ -97,11 +105,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 1.20,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "META": {
@@ -109,11 +117,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 1.00,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "NVDA": {
@@ -133,11 +141,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "GOOG": {
@@ -145,11 +153,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.50,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "MSFT": {
@@ -157,11 +165,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "AMD": {
@@ -169,11 +177,11 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "target_atr_mult": 2.0,
         "rsi_long_min": 58,
         "rsi_short_max": 42,
-        "sentiment_threshold": 0.65,
+        "sentiment_threshold": 0.60,
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long"],
     },
 }
@@ -202,6 +210,21 @@ def get_signal_confluence(symbol: Optional[str]) -> int:
     if not symbol:
         return int(SIGNAL_CONFLUENCE)
     return int(get_config_value(symbol, "signal_confluence"))
+
+
+def get_confluence_max_slots(symbol: Optional[str]) -> int:
+    """How many confluence checks apply (5 base; +1 when TA-Lib ADX confirmation is active).
+
+    When ``USE_SENTIMENT`` is false, the sentiment slot is omitted (one fewer check).
+    """
+    n = 5
+    if bool(get_config_value(symbol, "use_talib")):
+        mode = str(get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+        if mode == "adx":
+            n = 6
+    if not USE_SENTIMENT:
+        n -= 1
+    return n
 
 
 def get_stop_atr_mult(symbol: Optional[str]) -> float:
@@ -238,7 +261,21 @@ MIN_ATR              = float(DEFAULT_CONFIG["min_atr"])
 RSI_LONG_MIN         = int(DEFAULT_CONFIG["rsi_long_min"])
 RSI_SHORT_MAX        = int(DEFAULT_CONFIG["rsi_short_max"])
 SENTIMENT_THRESHOLD  = float(DEFAULT_CONFIG["sentiment_threshold"])
+# Neutral score: live ``sentiment.get_sentiment`` uses this when no news; backtest fallback must match.
+SENTIMENT_NEUTRAL_SCORE = 0.5
 SIGNAL_CONFLUENCE    = int(DEFAULT_CONFIG["signal_confluence"])
+USE_TALIB            = bool(DEFAULT_CONFIG["use_talib"])
+TALIB_CONFIRMATION_MODE = str(DEFAULT_CONFIG["talib_confirmation_mode"])
+ADX_PERIOD           = int(DEFAULT_CONFIG["adx_period"])
+ADX_MIN              = float(DEFAULT_CONFIG["adx_min"])
+
+# --- BACKTEST DIAGNOSTICS (see backtest_diagnostics / backtester) ---
+_BACKTEST_VERBOSE = (os.getenv("BACKTEST_VERBOSE_SIGNALS") or "true").strip().lower()
+BACKTEST_VERBOSE_SIGNALS = _BACKTEST_VERBOSE in ("1", "true", "yes", "on")
+BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER = int(os.getenv("BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER") or "200")
+_LIVE_VERBOSE = (os.getenv("LIVE_VERBOSE_SIGNALS") or "false").strip().lower()
+LIVE_VERBOSE_SIGNALS = _LIVE_VERBOSE in ("1", "true", "yes", "on")
+LIVE_VERBOSE_MAX_ROWS_PER_SESSION = int(os.getenv("LIVE_VERBOSE_MAX_ROWS_PER_SESSION") or "500")
 
 # Trend filter: price must be on the correct side of this EMA (see signal_engine)
 TREND_FILTER_ENABLED = True
