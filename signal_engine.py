@@ -245,8 +245,9 @@ class SignalEngine:
             "ema_cross": long_ema_cross,
             "rsi": long_rsi,
             "volume": long_volume,
-            "sentiment": long_sentiment,
         }
+        if config.USE_SENTIMENT:
+            long_signals["sentiment"] = long_sentiment
         if use_talib_adx:
             long_signals["talib_adx"] = talib_adx_pass
 
@@ -264,8 +265,9 @@ class SignalEngine:
             "ema_cross": short_ema_cross,
             "rsi": short_rsi,
             "volume": short_volume,
-            "sentiment": short_sentiment,
         }
+        if config.USE_SENTIMENT:
+            short_signals["sentiment"] = short_sentiment
         if use_talib_adx:
             short_signals["talib_adx"] = talib_adx_pass
 

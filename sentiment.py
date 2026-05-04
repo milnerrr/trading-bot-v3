@@ -23,6 +23,11 @@ if config.HF_TOKEN:
 logger = logging.getLogger(__name__)
 
 
+def _sentiment_debug_enabled() -> bool:
+    """Temporary diagnostics; set env SENTIMENT_DEBUG=1 to print headline & FinBERT details."""
+    return os.getenv("SENTIMENT_DEBUG", "").strip().lower() in ("1", "true", "yes")
+
+
 def _news_articles_from_response(news: object) -> List[object]:
     """Normalize alpaca-py NewsSet (and similar) to a list of article objects with .headline."""
     if news is None:
@@ -93,7 +98,9 @@ class SentimentAnalyzer:
             logger.error("Failed to fetch news for %s: %s", symbol, e)
             return []
 
-    def _score_finbert(self, headlines: List[str]) -> float:
+    def _score_finbert(
+        self, headlines: List[str], symbol: Optional[str] = None
+    ) -> float:
         """Score headlines with FinBERT. Returns normalized 0-1 score."""
         pipe = _get_finbert_pipeline()
         if pipe is None or not headlines:
@@ -113,6 +120,23 @@ class SentimentAnalyzer:
                     scores.append(0.5)
             neu = float(config.SENTIMENT_NEUTRAL_SCORE)
             avg_score = sum(scores) / len(scores) if scores else neu
+            if _sentiment_debug_enabled():
+                th = float(
+                    config.get_config_value(symbol, "sentiment_threshold")
+                    if symbol
+                    else config.SENTIMENT_THRESHOLD
+                )
+                tag = symbol or "?"
+                print(
+                    f"[SENTIMENT DEBUG] ticker={tag} finbert_avg={avg_score:.4f} "
+                    f"threshold={th:.4f} long_pass={avg_score > th} short_pass={avg_score < (1.0 - th)}"
+                )
+                for i, (h, res) in enumerate(zip(headlines, results)):
+                    if i >= 3:
+                        break
+                    print(
+                        f"  finbert[{i}] label={res['label']} score={res['score']:.4f} | {h[:80]}"
+                    )
             return avg_score
         except Exception as e:
             logger.error("FinBERT scoring failed: %s", e)
@@ -171,6 +195,10 @@ class SentimentAnalyzer:
 
         # Fetch news
         headlines = self._fetch_news(symbol)
+        if _sentiment_debug_enabled():
+            print(f"[SENTIMENT DEBUG] ticker={symbol} headline_count={len(headlines)}")
+            for i, h in enumerate(headlines[:3]):
+                print(f"  [{i}] {h[:80]}")
         if not headlines:
             n = float(config.SENTIMENT_NEUTRAL_SCORE)
             logger.info("No news for %s — returning neutral %.2f", symbol, n)
@@ -178,7 +206,7 @@ class SentimentAnalyzer:
             return n
 
         # FinBERT scoring
-        score = self._score_finbert(headlines)
+        score = self._score_finbert(headlines, symbol)
         logger.info("FinBERT sentiment for %s: %.2f", symbol, score)
 
         # Claude fallback for ambiguous scores

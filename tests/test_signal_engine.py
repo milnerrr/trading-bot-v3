@@ -128,3 +128,23 @@ def test_confluence_threshold(engine, monkeypatch):
     stricter = engine.evaluate_signals(df, sentiment_score=0.8, symbol="TEST")
     assert stricter is not None
     assert stricter["direction"] is None
+
+
+def test_use_sentiment_false_omits_sentiment_slot(engine, monkeypatch):
+    """When USE_SENTIMENT is false, sentiment is not a confluence check."""
+    monkeypatch.setattr(config, "USE_SENTIMENT", False)
+    monkeypatch.setitem(
+        config.TICKER_CONFIG,
+        "TEST",
+        {"use_talib": False, "signal_confluence": 3},
+    )
+    df = _make_bars(60, base_price=100.0, trend="up")
+    df.loc[df.index[-1], "volume"] = df["volume"].mean() * 3
+    # Deliberately neutral score that would fail the sentiment gate if enabled
+    signal = engine.evaluate_signals(df, sentiment_score=0.5, symbol="TEST")
+    assert signal is not None
+    assert "sentiment" not in signal["long_signals"]
+    assert "sentiment" not in signal["short_signals"]
+    # No TA-Lib ADX: 5 base checks minus sentiment = 4 slots
+    assert signal["confluence_total_slots"] == 4
+    assert signal["confluence_total_slots"] == config.get_confluence_max_slots("TEST")

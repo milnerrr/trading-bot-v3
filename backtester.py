@@ -291,7 +291,7 @@ class Backtester:
                 if cache_key in cache:
                     score = float(cache[cache_key])
                 else:
-                    score = float(self.sentiment._score_finbert(headlines))
+                    score = float(self.sentiment._score_finbert(headlines, symbol))
                     if 0.4 <= score <= 0.6:
                         score = float(self.sentiment._score_claude(headlines, symbol))
                     cache[cache_key] = score
@@ -371,23 +371,37 @@ class Backtester:
         df = self._normalize_bar_timestamps(df)
         df = df.sort_values("timestamp").reset_index(drop=True)
 
-        try:
-            news_df = self._download_historical_news_sentiment(symbol, start, end)
-            sentiment_by_bar = self._align_news_sentiment_to_bars(df, news_df, sentiment_score)
+        if not config.USE_SENTIMENT:
+            sentiment_by_bar = pd.Series(
+                [sentiment_score] * len(df), index=df.index, dtype=float
+            )
             logger.info(
-                "Historical news loaded for %s: %d articles across %d bars",
-                symbol,
-                len(news_df),
-                len(df),
-            )
-        except Exception as e:
-            logger.warning(
-                "Historical news sentiment failed for %s (%s). Falling back to fixed score %.2f.",
-                symbol,
-                e,
+                "USE_SENTIMENT=false — skipping historical news; using fixed score %.2f for %s",
                 sentiment_score,
+                symbol,
             )
-            sentiment_by_bar = pd.Series([sentiment_score] * len(df), index=df.index, dtype=float)
+        else:
+            try:
+                news_df = self._download_historical_news_sentiment(symbol, start, end)
+                sentiment_by_bar = self._align_news_sentiment_to_bars(
+                    df, news_df, sentiment_score
+                )
+                logger.info(
+                    "Historical news loaded for %s: %d articles across %d bars",
+                    symbol,
+                    len(news_df),
+                    len(df),
+                )
+            except Exception as e:
+                logger.warning(
+                    "Historical news sentiment failed for %s (%s). Falling back to fixed score %.2f.",
+                    symbol,
+                    e,
+                    sentiment_score,
+                )
+                sentiment_by_bar = pd.Series(
+                    [sentiment_score] * len(df), index=df.index, dtype=float
+                )
 
         trades: List[BacktestTrade] = []
         open_trade: Optional[BacktestTrade] = None

@@ -41,7 +41,8 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 # === INSTRUMENT UNIVERSE ===
-WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
+WATCHLIST = ["TSLA", "AMZN", "AAPL", "NVDA"]
+# WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
 # === PER-TICKER STRATEGY SETTINGS ===
 # Keys in each ticker config map to:
@@ -51,9 +52,12 @@ WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG
 # - min_atr: minimum ATR required to trade
 # - volume_multiplier: minimum volume vs rolling average
 # - position_size_pct: fraction of CAPITAL_USD to deploy
-# - signal_confluence: minimum passing signals (out of 5 if TA-Lib off, out of 6 if on)
+# - signal_confluence: minimum passing signals (see get_confluence_max_slots for slot count)
 # - use_talib / talib_confirmation_mode / adx_*: optional TA-Lib confirmation (see signal_engine)
 # - trade_directions: allowed directions for this symbol
+_USE_SENTIMENT_RAW = (os.getenv("USE_SENTIMENT") or "true").strip().lower()
+USE_SENTIMENT = _USE_SENTIMENT_RAW not in ("0", "false", "no", "off")
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "stop_atr_mult": 1.0,
     "target_atr_mult": 2.0,
@@ -63,7 +67,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "min_atr": 2.00,
     "volume_multiplier": 1.5,
     "position_size_pct": 0.10,
-    "signal_confluence": 5,
+    "signal_confluence": 4,
     "use_talib": True,
     "talib_confirmation_mode": "adx",
     "adx_period": 14,
@@ -81,7 +85,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long", "short"],
     },
     "AMZN": {
@@ -93,7 +97,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long", "short"],
     },
     "TSLA": {
@@ -105,7 +109,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 1.20,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["short"],
     },
     "META": {
@@ -117,7 +121,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 1.00,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["short"],
     },
     "NVDA": {
@@ -126,10 +130,10 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "rsi_long_min": 58,
         "rsi_short_max": 42,
         "sentiment_threshold": 0.65,
-        "min_atr": 0.35,
+        "min_atr": 0.0,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long", "short"],
     },
     "AAPL": {
@@ -141,7 +145,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long", "short"],
     },
     "GOOG": {
@@ -153,7 +157,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.50,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long", "short"],
     },
     "MSFT": {
@@ -165,7 +169,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["short"],
     },
     "AMD": {
@@ -177,7 +181,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 5,
+        "signal_confluence": 4,
         "trade_directions": ["long"],
     },
 }
@@ -209,13 +213,18 @@ def get_signal_confluence(symbol: Optional[str]) -> int:
 
 
 def get_confluence_max_slots(symbol: Optional[str]) -> int:
-    """How many confluence checks apply (5 base; +1 when TA-Lib ADX confirmation is active)."""
-    if not bool(get_config_value(symbol, "use_talib")):
-        return 5
-    mode = str(get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
-    if mode == "adx":
-        return 6
-    return 5
+    """How many confluence checks apply (5 base; +1 when TA-Lib ADX confirmation is active).
+
+    When ``USE_SENTIMENT`` is false, the sentiment slot is omitted (one fewer check).
+    """
+    n = 5
+    if bool(get_config_value(symbol, "use_talib")):
+        mode = str(get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+        if mode == "adx":
+            n = 6
+    if not USE_SENTIMENT:
+        n -= 1
+    return n
 
 
 def get_stop_atr_mult(symbol: Optional[str]) -> float:

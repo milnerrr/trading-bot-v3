@@ -240,8 +240,11 @@ def evaluate_and_trade() -> None:
             if position_manager.has_position(symbol):
                 continue
 
-            # Get sentiment
-            sentiment_score = sentiment_analyzer.get_sentiment(symbol)
+            # Get sentiment (skipped when USE_SENTIMENT=false)
+            if config.USE_SENTIMENT:
+                sentiment_score = sentiment_analyzer.get_sentiment(symbol)
+            else:
+                sentiment_score = float(config.SENTIMENT_NEUTRAL_SCORE)
 
             # Fetch bars and evaluate signals
             df = signal_engine.fetch_bars(symbol, limit=100)
@@ -442,7 +445,8 @@ def evaluate_and_trade() -> None:
             trig = signal["long_signals" if direction == "long" else "short_signals"]
             trigger_str = (
                 f"vwap={trig['vwap']},ema={trig['ema_cross']},rsi={trig['rsi']},"
-                f"vol={trig['volume']},sent={trig['sentiment']}"
+                f"vol={trig['volume']}"
+                + (f",sent={trig['sentiment']}" if "sentiment" in trig else "")
                 + (f",talib_adx={trig['talib_adx']}" if "talib_adx" in trig else "")
             )
             position_manager.add_position(

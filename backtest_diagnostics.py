@@ -55,7 +55,10 @@ def extract_side_flags(signals: Dict[str, bool]) -> Tuple[bool, bool, bool, bool
     directional = vwap and ema
     rsi = bool(signals.get("rsi"))
     vol = bool(signals.get("volume"))
-    sent = bool(signals.get("sentiment"))
+    if not config.USE_SENTIMENT:
+        sent = True  # gate omitted — not evaluated
+    else:
+        sent = bool(signals.get("sentiment"))
     talib_adx = bool(signals.get("talib_adx"))
     return rsi, vol, sent, directional, talib_adx
 
