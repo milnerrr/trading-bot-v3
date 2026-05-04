@@ -631,11 +631,11 @@ class Backtester:
 
         self.trades = trades
         return self._compute_summary(
-            trades, symbol, start, end, signal_diagnostics=diag.to_dict()
             trades,
             symbol,
             start,
             end,
+            signal_diagnostics=diag.to_dict(),
             strategy_config=self._strategy_config_for_symbol(symbol),
         )
 
