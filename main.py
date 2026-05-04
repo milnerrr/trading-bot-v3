@@ -250,16 +250,6 @@ def evaluate_and_trade() -> None:
             df = signal_engine.fetch_bars(symbol, limit=100)
             if df is None:
                 reason = "No market bars returned"
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=0,
-                    short_count=0,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    confluence_total_slots=confluence_total_slots,
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
                     symbol, reason, sentiment_score,
@@ -269,16 +259,6 @@ def evaluate_and_trade() -> None:
             signal = signal_engine.evaluate_signals(df, sentiment_score, symbol=symbol)
             if signal is None:
                 reason = "Insufficient indicator data"
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=0,
-                    short_count=0,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    confluence_total_slots=confluence_total_slots,
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
                     symbol, reason, sentiment_score,
@@ -299,19 +279,6 @@ def evaluate_and_trade() -> None:
                         f"No confluence reached (long={long_count}/{slots}, short={short_count}/{slots}, "
                         f"required={symbol_confluence_required})"
                     )
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=long_count,
-                    short_count=short_count,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    confidence=signal["confidence"],
-                    close=signal["close"],
-                    rsi=signal["rsi"],
-                    confluence_total_slots=signal["confluence_total_slots"],
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=none confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
                     symbol,
@@ -329,20 +296,6 @@ def evaluate_and_trade() -> None:
             if not position_manager.can_trade():
                 reason = "Trade blocked by kill switch or risk limits"
                 direction = signal["direction"]
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=long_count,
-                    short_count=short_count,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    direction=direction,
-                    confidence=signal["confidence"],
-                    close=signal["close"],
-                    rsi=signal["rsi"],
-                    confluence_total_slots=signal["confluence_total_slots"],
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
                     symbol,
@@ -362,20 +315,6 @@ def evaluate_and_trade() -> None:
                 reason = "PDT guard: 0 trades remaining"
                 logger.warning("PDT guard: 0 trades remaining — skipping %s", symbol)
                 direction = signal["direction"]
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=long_count,
-                    short_count=short_count,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    direction=direction,
-                    confidence=signal["confidence"],
-                    close=signal["close"],
-                    rsi=signal["rsi"],
-                    confluence_total_slots=signal["confluence_total_slots"],
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
                     symbol,
@@ -413,20 +352,6 @@ def evaluate_and_trade() -> None:
 
             if order is None:
                 reason = executor.last_order_skip_reason or "Order submission failed"
-                notifier.notify_assessment(
-                    symbol=symbol,
-                    sentiment=sentiment_score,
-                    long_count=long_count,
-                    short_count=short_count,
-                    confluence_required=symbol_confluence_required,
-                    decision="skip",
-                    reason=reason,
-                    direction=direction,
-                    confidence=signal["confidence"],
-                    close=signal["close"],
-                    rsi=signal["rsi"],
-                    confluence_total_slots=signal["confluence_total_slots"],
-                )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
                     symbol,
@@ -471,20 +396,6 @@ def evaluate_and_trade() -> None:
                 stop=order["stop"],
                 target=order["target"],
                 pdt_remaining=position_manager.pdt_trades_remaining(),
-            )
-            notifier.notify_assessment(
-                symbol=symbol,
-                sentiment=sentiment_score,
-                long_count=long_count,
-                short_count=short_count,
-                confluence_required=symbol_confluence_required,
-                decision="buy",
-                reason="Confluence met and order submitted",
-                direction=direction,
-                confidence=signal["confidence"],
-                close=signal["close"],
-                rsi=signal["rsi"],
-                confluence_total_slots=signal["confluence_total_slots"],
             )
             assessment_logger.info(
                 "symbol=%s decision=BUY reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
