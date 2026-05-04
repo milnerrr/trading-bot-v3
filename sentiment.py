@@ -97,7 +97,7 @@ class SentimentAnalyzer:
         """Score headlines with FinBERT. Returns normalized 0-1 score."""
         pipe = _get_finbert_pipeline()
         if pipe is None or not headlines:
-            return 0.5  # neutral fallback
+            return float(config.SENTIMENT_NEUTRAL_SCORE)
 
         try:
             results = pipe(headlines, truncation=True, max_length=512)
@@ -111,17 +111,18 @@ class SentimentAnalyzer:
                     scores.append(0.5 - confidence * 0.5)
                 else:
                     scores.append(0.5)
-            avg_score = sum(scores) / len(scores) if scores else 0.5
+            neu = float(config.SENTIMENT_NEUTRAL_SCORE)
+            avg_score = sum(scores) / len(scores) if scores else neu
             return avg_score
         except Exception as e:
             logger.error("FinBERT scoring failed: %s", e)
-            return 0.5
+            return float(config.SENTIMENT_NEUTRAL_SCORE)
 
     def _score_claude(self, headlines: List[str], symbol: str) -> float:
         """Claude (Anthropic) fallback for ambiguous FinBERT scores (0.4-0.6 range)."""
         if not self.anthropic_client:
             logger.warning("Anthropic API key not set — skipping Claude fallback")
-            return 0.5
+            return float(config.SENTIMENT_NEUTRAL_SCORE)
 
         combined = "\n".join(f"- {h}" for h in headlines)
         prompt = (
@@ -141,7 +142,7 @@ class SentimentAnalyzer:
             block = message.content[0]
             if block.type != "text":
                 logger.error("Claude returned non-text block type: %s", block.type)
-                return 0.5
+                return float(config.SENTIMENT_NEUTRAL_SCORE)
             text = block.text.strip()
             score = float(text)
             score = max(0.0, min(1.0, score))
@@ -149,10 +150,10 @@ class SentimentAnalyzer:
             return score
         except (ValueError, TypeError) as e:
             logger.error("Claude returned non-numeric response: %s", e)
-            return 0.5
+            return float(config.SENTIMENT_NEUTRAL_SCORE)
         except Exception as e:
             logger.error("Claude API call failed: %s", e)
-            return 0.5
+            return float(config.SENTIMENT_NEUTRAL_SCORE)
 
     def get_sentiment(self, symbol: str) -> float:
         """Get sentiment score for a symbol (0=bearish, 0.5=neutral, 1=bullish).
@@ -171,9 +172,10 @@ class SentimentAnalyzer:
         # Fetch news
         headlines = self._fetch_news(symbol)
         if not headlines:
-            logger.info("No news for %s — returning neutral 0.5", symbol)
-            _score_cache[symbol] = (0.5, now)
-            return 0.5
+            n = float(config.SENTIMENT_NEUTRAL_SCORE)
+            logger.info("No news for %s — returning neutral %.2f", symbol, n)
+            _score_cache[symbol] = (n, now)
+            return n
 
         # FinBERT scoring
         score = self._score_finbert(headlines)

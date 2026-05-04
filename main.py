@@ -14,14 +14,23 @@ import logging
 import os
 import signal
 import sys
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
+import pandas as pd
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 import config
+from backtest_diagnostics import (
+    REJECT_NONE,
+    extract_side_flags,
+    format_signal_check_line,
+    _vol_ratio,
+)
+from backtester import _backtest_side_decision
 from logger import TradeLogger
 from notifier import Notifier
 from order_executor import OrderExecutor
@@ -39,6 +48,81 @@ logger = logging.getLogger(__name__)
 assessment_logger = logging.getLogger("bot.assessment")
 
 ET = pytz.timezone("US/Eastern")
+
+_live_verbose_logged = 0
+
+
+def _log_live_verbose_signal(symbol: str, signal: dict) -> None:
+    """Optional [SignalCheck] lines for live (cap per session). Does not affect trading logic."""
+    global _live_verbose_logged
+    if not config.LIVE_VERBOSE_SIGNALS:
+        return
+    if _live_verbose_logged >= config.LIVE_VERBOSE_MAX_ROWS_PER_SESSION:
+        return
+
+    bar_time = datetime.now(timezone.utc)
+    trend_blocked = bool(signal.get("trend_filter_blocked"))
+    final_dir = signal.get("direction")
+    atr = float(signal["atr"])
+    rsi_val = float(signal["rsi"])
+    min_atr_sym = float(config.get_min_atr(symbol))
+    vol_mult_cfg = float(config.get_config_value(symbol, "volume_multiplier"))
+    allowed = set(config.get_allowed_trade_directions(symbol))
+    adx_v = signal.get("adx")
+    vol_avg = signal["vol_avg20"]
+    volume = float(signal["volume"])
+    vr = _vol_ratio(volume, vol_avg)
+    long_c = int(sum(signal["long_signals"].values()))
+    short_c = int(sum(signal["short_signals"].values()))
+    req = int(signal["confluence_required"])
+    atr_ok = atr >= min_atr_sym
+    trade_opened = bool(final_dir) and atr_ok
+    open_side = final_dir if trade_opened else None
+    close = float(signal["close"])
+
+    for side in ("long", "short"):
+        if _live_verbose_logged >= config.LIVE_VERBOSE_MAX_ROWS_PER_SESSION:
+            break
+        sig_map = signal[f"{side}_signals"]
+        rsi_b, vol_b, sent_b, directional_b, talib_b = extract_side_flags(sig_map)
+        pc = long_c if side == "long" else short_c
+        dec, rreason = _backtest_side_decision(
+            side,
+            long_c,
+            short_c,
+            req,
+            allowed,
+            trend_blocked,
+            final_dir,
+            trade_opened,
+            open_side,
+            atr,
+            min_atr_sym,
+        )
+        line = format_signal_check_line(
+            ts=bar_time,
+            ticker=symbol,
+            direction=side,
+            close=close,
+            atr=atr,
+            rsi_val=rsi_val,
+            sentiment=float(signal["sentiment"]),
+            vol_ratio=vr,
+            adx=adx_v if adx_v is not None and pd.notna(adx_v) else None,
+            signal_rsi=rsi_b,
+            signal_volume=vol_b,
+            signal_sentiment=sent_b,
+            signal_atr=atr_ok,
+            signal_directional=directional_b,
+            signal_talib_adx=talib_b,
+            passed=pc,
+            required=req,
+            decision=dec,
+            reject_reason=rreason if dec == "REJECT" else REJECT_NONE,
+            volume_multiplier=vol_mult_cfg,
+        )
+        logger.info("%s", line)
+        _live_verbose_logged += 1
 
 # Shared instances
 trade_logger = TradeLogger()
@@ -200,6 +284,8 @@ def evaluate_and_trade() -> None:
 
             long_count = sum(signal["long_signals"].values())
             short_count = sum(signal["short_signals"].values())
+
+            _log_live_verbose_signal(symbol, signal)
 
             if signal["direction"] is None:
                 if signal.get("trend_filter_blocked"):

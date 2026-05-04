@@ -252,11 +252,21 @@ MIN_ATR              = float(DEFAULT_CONFIG["min_atr"])
 RSI_LONG_MIN         = int(DEFAULT_CONFIG["rsi_long_min"])
 RSI_SHORT_MAX        = int(DEFAULT_CONFIG["rsi_short_max"])
 SENTIMENT_THRESHOLD  = float(DEFAULT_CONFIG["sentiment_threshold"])
+# Neutral score: live ``sentiment.get_sentiment`` uses this when no news; backtest fallback must match.
+SENTIMENT_NEUTRAL_SCORE = 0.5
 SIGNAL_CONFLUENCE    = int(DEFAULT_CONFIG["signal_confluence"])
 USE_TALIB            = bool(DEFAULT_CONFIG["use_talib"])
 TALIB_CONFIRMATION_MODE = str(DEFAULT_CONFIG["talib_confirmation_mode"])
 ADX_PERIOD           = int(DEFAULT_CONFIG["adx_period"])
 ADX_MIN              = float(DEFAULT_CONFIG["adx_min"])
+
+# --- BACKTEST DIAGNOSTICS (see backtest_diagnostics / backtester) ---
+_BACKTEST_VERBOSE = (os.getenv("BACKTEST_VERBOSE_SIGNALS") or "true").strip().lower()
+BACKTEST_VERBOSE_SIGNALS = _BACKTEST_VERBOSE in ("1", "true", "yes", "on")
+BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER = int(os.getenv("BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER") or "200")
+_LIVE_VERBOSE = (os.getenv("LIVE_VERBOSE_SIGNALS") or "false").strip().lower()
+LIVE_VERBOSE_SIGNALS = _LIVE_VERBOSE in ("1", "true", "yes", "on")
+LIVE_VERBOSE_MAX_ROWS_PER_SESSION = int(os.getenv("LIVE_VERBOSE_MAX_ROWS_PER_SESSION") or "500")
 
 # Trend filter: price must be on the correct side of this EMA (see signal_engine)
 TREND_FILTER_ENABLED = True
