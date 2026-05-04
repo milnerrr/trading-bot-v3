@@ -22,6 +22,9 @@ except ImportError:
     talib = None  # type: ignore[misc, assignment]
     TALIB_AVAILABLE = False
 
+# Log TA-Lib missing at most once per process (backtests call ADX every bar).
+_talib_unavailable_logged = False
+
 
 def _min_bars_required(symbol: Optional[str]) -> int:
     """Bars needed for EMA trend filter and optional TA-Lib ADX."""
@@ -49,10 +52,13 @@ def _compute_talib_adx(
     adx_min = float(config.get_config_value(symbol, "adx_min"))
 
     if not TALIB_AVAILABLE:
-        logger.warning(
-            "TA-Lib not installed — talib_adx treated as False for %s",
-            symbol or "?",
-        )
+        global _talib_unavailable_logged
+        if not _talib_unavailable_logged:
+            _talib_unavailable_logged = True
+            logger.warning(
+                "TA-Lib not installed — talib_adx treated as False for all symbols "
+                "(install TA-Lib C library + Python bindings; this message is shown once per run)",
+            )
         return None, False
 
     try:
