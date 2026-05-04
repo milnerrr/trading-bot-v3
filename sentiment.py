@@ -8,6 +8,7 @@ Scores are cached for 5 minutes to avoid redundant API calls.
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
 import anthropic
@@ -26,6 +27,20 @@ logger = logging.getLogger(__name__)
 def _sentiment_debug_enabled() -> bool:
     """Temporary diagnostics; set env SENTIMENT_DEBUG=1 to print headline & FinBERT details."""
     return os.getenv("SENTIMENT_DEBUG", "").strip().lower() in ("1", "true", "yes")
+
+
+def _article_timestamp_str(article: object) -> str:
+    """Best-effort ISO timestamp for logging (Alpaca news `created_at`)."""
+    raw = getattr(article, "created_at", None)
+    if raw is None:
+        return "n/a"
+    try:
+        if isinstance(raw, datetime):
+            dt = raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).isoformat()
+        return str(raw)
+    except Exception:
+        return str(raw)
 
 
 def _news_articles_from_response(news: object) -> List[object]:
@@ -81,25 +96,31 @@ class SentimentAnalyzer:
         if config.ANTHROPIC_KEY:
             self.anthropic_client = anthropic.Anthropic(api_key=config.ANTHROPIC_KEY)
 
-    def _fetch_news(self, symbol: str, limit: int = 10) -> List[str]:
-        """Fetch recent news headlines for a symbol from Alpaca News API."""
+    def _fetch_news(self, symbol: str, limit: int = 10) -> Tuple[List[str], List[str]]:
+        """Fetch recent news headlines + timestamps for a symbol from Alpaca News API."""
         try:
             request = NewsRequest(symbols=symbol, limit=limit)
             news = self.news_client.get_news(request)
             articles = _news_articles_from_response(news)
-            headlines = [
-                str(article.headline).strip()
-                for article in articles
-                if getattr(article, "headline", None)
-            ]
+            headlines: List[str] = []
+            timestamps: List[str] = []
+            for article in articles:
+                h = str(getattr(article, "headline", "") or "").strip()
+                if not h:
+                    continue
+                headlines.append(h)
+                timestamps.append(_article_timestamp_str(article))
             logger.info("Fetched %d headlines for %s", len(headlines), symbol)
-            return headlines
+            return headlines, timestamps
         except Exception as e:
             logger.error("Failed to fetch news for %s: %s", symbol, e)
-            return []
+            return [], []
 
     def _score_finbert(
-        self, headlines: List[str], symbol: Optional[str] = None
+        self,
+        headlines: List[str],
+        symbol: Optional[str] = None,
+        headline_timestamps: Optional[List[str]] = None,
     ) -> float:
         """Score headlines with FinBERT. Returns normalized 0-1 score."""
         pipe = _get_finbert_pipeline()
@@ -108,24 +129,36 @@ class SentimentAnalyzer:
 
         try:
             results = pipe(headlines, truncation=True, max_length=512)
+            threshold = float(
+                config.get_config_value(symbol, "sentiment_threshold")
+                if symbol
+                else config.SENTIMENT_THRESHOLD
+            )
+            ticker = symbol or "?"
+            ts_list = headline_timestamps or []
             scores: List[float] = []
-            for result in results:
-                label = result["label"].lower()
-                confidence = result["score"]
+            for i, result in enumerate(results):
+                label_key = result["label"]
+                label = str(label_key).lower()
+                confidence = float(result["score"])
                 if label == "positive":
-                    scores.append(0.5 + confidence * 0.5)
+                    norm = 0.5 + confidence * 0.5
                 elif label == "negative":
-                    scores.append(0.5 - confidence * 0.5)
+                    norm = 0.5 - confidence * 0.5
                 else:
-                    scores.append(0.5)
+                    norm = 0.5
+                scores.append(norm)
+                headline = headlines[i] if i < len(headlines) else ""
+                ts = ts_list[i] if i < len(ts_list) else "n/a"
+                passed = norm > threshold
+                print(
+                    f"[SENTIMENT] ticker={ticker} ts={ts} headline='{headline[:60]}' "
+                    f"label={label_key} score={confidence:.4f} threshold={threshold} pass={passed}"
+                )
             neu = float(config.SENTIMENT_NEUTRAL_SCORE)
             avg_score = sum(scores) / len(scores) if scores else neu
             if _sentiment_debug_enabled():
-                th = float(
-                    config.get_config_value(symbol, "sentiment_threshold")
-                    if symbol
-                    else config.SENTIMENT_THRESHOLD
-                )
+                th = threshold
                 tag = symbol or "?"
                 print(
                     f"[SENTIMENT DEBUG] ticker={tag} finbert_avg={avg_score:.4f} "
@@ -194,7 +227,7 @@ class SentimentAnalyzer:
                 return cached_score
 
         # Fetch news
-        headlines = self._fetch_news(symbol)
+        headlines, headline_ts = self._fetch_news(symbol)
         if _sentiment_debug_enabled():
             print(f"[SENTIMENT DEBUG] ticker={symbol} headline_count={len(headlines)}")
             for i, h in enumerate(headlines[:3]):
@@ -206,7 +239,7 @@ class SentimentAnalyzer:
             return n
 
         # FinBERT scoring
-        score = self._score_finbert(headlines, symbol)
+        score = self._score_finbert(headlines, symbol, headline_ts)
         logger.info("FinBERT sentiment for %s: %.2f", symbol, score)
 
         # Claude fallback for ambiguous scores
