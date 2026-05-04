@@ -109,6 +109,18 @@ class Backtester:
             "sentiment_cache",
         )
 
+    def _strategy_config_summary(self, symbol: str) -> Dict[str, Any]:
+        """Snapshot of confluence / TA-Lib settings used for this backtest symbol."""
+        return {
+            "signal_confluence": config.get_signal_confluence(symbol),
+            "use_talib": bool(config.get_config_value(symbol, "use_talib")),
+            "talib_confirmation_mode": str(
+                config.get_config_value(symbol, "talib_confirmation_mode")
+            ),
+            "adx_period": int(config.get_config_value(symbol, "adx_period")),
+            "adx_min": float(config.get_config_value(symbol, "adx_min")),
+        }
+
     def download_bars(
         self, symbol: str, start: datetime, end: datetime
     ) -> Optional[pd.DataFrame]:
@@ -282,9 +294,16 @@ class Backtester:
         logger.info("Backtesting %s from %s to %s", symbol, start, end)
 
         df = self.download_bars(symbol, start, end)
-        _min_len = max(30, config.TREND_FILTER_EMA + 10)
+        adx_extra = 0
+        if bool(config.get_config_value(symbol, "use_talib")):
+            if str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower() == "adx":
+                adx_extra = int(config.get_config_value(symbol, "adx_period")) * 2 + 10
+        _min_len = max(30, config.TREND_FILTER_EMA + 10, adx_extra)
         if df is None or len(df) < _min_len:
-            return {"error": "Insufficient data"}
+            return {
+                "error": "Insufficient data",
+                "strategy": self._strategy_config_summary(symbol),
+            }
 
         df = self.signal_engine.calculate_indicators(df)
         df = self._normalize_bar_timestamps(df)
@@ -313,8 +332,12 @@ class Backtester:
         day_trade_dates: List[str] = []  # PDT tracking
         daily_trades: Dict[str, int] = shared_daily_trades if shared_daily_trades is not None else {}  # date -> count
 
-        # Enough history for EMA(50) and the signal engine (see config.TREND_FILTER_EMA)
-        lookback = max(25, config.TREND_FILTER_EMA + 5)
+        # Enough history for EMA(50), optional TA-Lib ADX, and the signal engine
+        adx_lookback = 0
+        if bool(config.get_config_value(symbol, "use_talib")):
+            if str(config.get_config_value(symbol, "talib_confirmation_mode")).strip().lower() == "adx":
+                adx_lookback = int(config.get_config_value(symbol, "adx_period")) * 2 + 10
+        lookback = max(25, config.TREND_FILTER_EMA + 5, adx_lookback)
 
         for i in range(lookback, len(df)):
             bar = df.iloc[i]
@@ -418,6 +441,7 @@ class Backtester:
                 "total_pnl": 0.0,
                 "max_drawdown": 0.0,
                 "trade_log": [],
+                "strategy": self._strategy_config_summary(symbol),
             }
 
         pnls = [t.pnl for t in trades]
@@ -466,6 +490,7 @@ class Backtester:
             "avg_pnl": round(total_pnl / len(trades), 2),
             "max_drawdown": round(max_drawdown, 2),
             "trade_log": trade_log,
+            "strategy": self._strategy_config_summary(symbol),
         }
 
         logger.info("Backtest complete: %d trades, %.1f%% win rate, P&L=$%.2f, MaxDD=$%.2f",
@@ -478,6 +503,14 @@ class Backtester:
         print(f"\n{'='*60}")
         print(f"Backtest: {summary.get('symbol', '?')} | {summary.get('start', '')} → {summary.get('end', '')}")
         print(f"{'='*60}")
+        strat = summary.get("strategy") or {}
+        if strat:
+            print("Strategy config:")
+            print(f"  signal_confluence:    {strat.get('signal_confluence')}")
+            print(f"  use_talib:            {strat.get('use_talib')}")
+            print(f"  talib mode:           {strat.get('talib_confirmation_mode')}")
+            print(f"  adx_period / adx_min: {strat.get('adx_period')} / {strat.get('adx_min')}")
+            print(f"{'-'*60}")
         print(f"Total Trades:  {summary.get('total_trades', 0)}")
         print(f"Wins:          {summary.get('wins', 0)}")
         print(f"Losses:        {summary.get('losses', 0)}")

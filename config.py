@@ -51,7 +51,8 @@ WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG
 # - min_atr: minimum ATR required to trade
 # - volume_multiplier: minimum volume vs rolling average
 # - position_size_pct: fraction of CAPITAL_USD to deploy
-# - signal_confluence: minimum passing signals out of 5
+# - signal_confluence: minimum passing signals (out of 5 if TA-Lib off, out of 6 if on)
+# - use_talib / talib_confirmation_mode / adx_*: optional TA-Lib confirmation (see signal_engine)
 # - trade_directions: allowed directions for this symbol
 DEFAULT_CONFIG: Dict[str, Any] = {
     "stop_atr_mult": 1.0,
@@ -62,7 +63,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "min_atr": 2.00,
     "volume_multiplier": 1.5,
     "position_size_pct": 0.10,
-    "signal_confluence": 4,
+    "signal_confluence": 5,
+    "use_talib": True,
+    "talib_confirmation_mode": "adx",
+    "adx_period": 14,
+    "adx_min": 20.0,
     "trade_directions": ["long", "short"],
 }
 
@@ -76,7 +81,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "AMZN": {
@@ -88,7 +93,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "TSLA": {
@@ -100,7 +105,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 1.20,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "META": {
@@ -112,7 +117,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 1.00,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "NVDA": {
@@ -124,7 +129,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.35,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "AAPL": {
@@ -136,7 +141,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.40,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "GOOG": {
@@ -148,7 +153,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.50,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long", "short"],
     },
     "MSFT": {
@@ -160,7 +165,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["short"],
     },
     "AMD": {
@@ -172,7 +177,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "min_atr": 0.70,
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
-        "signal_confluence": 4,
+        "signal_confluence": 5,
         "trade_directions": ["long"],
     },
 }
@@ -201,6 +206,16 @@ def get_signal_confluence(symbol: Optional[str]) -> int:
     if not symbol:
         return int(SIGNAL_CONFLUENCE)
     return int(get_config_value(symbol, "signal_confluence"))
+
+
+def get_confluence_max_slots(symbol: Optional[str]) -> int:
+    """How many confluence checks apply (5 base; +1 when TA-Lib ADX confirmation is active)."""
+    if not bool(get_config_value(symbol, "use_talib")):
+        return 5
+    mode = str(get_config_value(symbol, "talib_confirmation_mode")).strip().lower()
+    if mode == "adx":
+        return 6
+    return 5
 
 
 def get_stop_atr_mult(symbol: Optional[str]) -> float:
@@ -238,6 +253,10 @@ RSI_LONG_MIN         = int(DEFAULT_CONFIG["rsi_long_min"])
 RSI_SHORT_MAX        = int(DEFAULT_CONFIG["rsi_short_max"])
 SENTIMENT_THRESHOLD  = float(DEFAULT_CONFIG["sentiment_threshold"])
 SIGNAL_CONFLUENCE    = int(DEFAULT_CONFIG["signal_confluence"])
+USE_TALIB            = bool(DEFAULT_CONFIG["use_talib"])
+TALIB_CONFIRMATION_MODE = str(DEFAULT_CONFIG["talib_confirmation_mode"])
+ADX_PERIOD           = int(DEFAULT_CONFIG["adx_period"])
+ADX_MIN              = float(DEFAULT_CONFIG["adx_min"])
 
 # Trend filter: price must be on the correct side of this EMA (see signal_engine)
 TREND_FILTER_ENABLED = True

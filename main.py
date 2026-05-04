@@ -151,6 +151,7 @@ def evaluate_and_trade() -> None:
     for symbol in config.WATCHLIST:
         try:
             symbol_confluence_required = config.get_signal_confluence(symbol)
+            confluence_total_slots = config.get_confluence_max_slots(symbol)
             # Skip if we already hold this symbol
             if position_manager.has_position(symbol):
                 continue
@@ -170,6 +171,7 @@ def evaluate_and_trade() -> None:
                     confluence_required=symbol_confluence_required,
                     decision="skip",
                     reason=reason,
+                    confluence_total_slots=confluence_total_slots,
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
@@ -188,6 +190,7 @@ def evaluate_and_trade() -> None:
                     confluence_required=symbol_confluence_required,
                     decision="skip",
                     reason=reason,
+                    confluence_total_slots=confluence_total_slots,
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s long=0 short=0 sentiment=%.2f",
@@ -202,8 +205,9 @@ def evaluate_and_trade() -> None:
                 if signal.get("trend_filter_blocked"):
                     reason = "Trend filter blocked trade (price vs EMA)"
                 else:
+                    slots = signal["confluence_total_slots"]
                     reason = (
-                        f"No confluence reached (long={long_count}/5, short={short_count}/5, "
+                        f"No confluence reached (long={long_count}/{slots}, short={short_count}/{slots}, "
                         f"required={symbol_confluence_required})"
                     )
                 notifier.notify_assessment(
@@ -217,6 +221,7 @@ def evaluate_and_trade() -> None:
                     confidence=signal["confidence"],
                     close=signal["close"],
                     rsi=signal["rsi"],
+                    confluence_total_slots=signal["confluence_total_slots"],
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=none confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
@@ -247,6 +252,7 @@ def evaluate_and_trade() -> None:
                     confidence=signal["confidence"],
                     close=signal["close"],
                     rsi=signal["rsi"],
+                    confluence_total_slots=signal["confluence_total_slots"],
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
@@ -279,6 +285,7 @@ def evaluate_and_trade() -> None:
                     confidence=signal["confidence"],
                     close=signal["close"],
                     rsi=signal["rsi"],
+                    confluence_total_slots=signal["confluence_total_slots"],
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
@@ -298,10 +305,12 @@ def evaluate_and_trade() -> None:
             price = signal["close"]
             atr = signal["atr"]
 
+            adx_log = signal.get("adx")
+            adx_part = f"{float(adx_log):.2f}" if adx_log is not None else "n/a"
             logger.info(
-                "Signal: %s %s | confidence=%d/5 | RSI=%.1f | sentiment=%.2f",
-                direction.upper(), symbol, signal["confidence"],
-                signal["rsi"], sentiment_score,
+                "Signal: %s %s | confidence=%d/%d | RSI=%.1f | sentiment=%.2f | ADX=%s",
+                direction.upper(), symbol, signal["confidence"], signal["confluence_total_slots"],
+                signal["rsi"], sentiment_score, adx_part,
             )
 
             # Submit bracket order
@@ -327,6 +336,7 @@ def evaluate_and_trade() -> None:
                     confidence=signal["confidence"],
                     close=signal["close"],
                     rsi=signal["rsi"],
+                    confluence_total_slots=signal["confluence_total_slots"],
                 )
                 assessment_logger.info(
                     "symbol=%s decision=SKIP reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
@@ -343,12 +353,11 @@ def evaluate_and_trade() -> None:
                 continue
 
             # Record position
+            trig = signal["long_signals" if direction == "long" else "short_signals"]
             trigger_str = (
-                f"vwap={signal['long_signals' if direction == 'long' else 'short_signals']['vwap']},"
-                f"ema={signal['long_signals' if direction == 'long' else 'short_signals']['ema_cross']},"
-                f"rsi={signal['long_signals' if direction == 'long' else 'short_signals']['rsi']},"
-                f"vol={signal['long_signals' if direction == 'long' else 'short_signals']['volume']},"
-                f"sent={signal['long_signals' if direction == 'long' else 'short_signals']['sentiment']}"
+                f"vwap={trig['vwap']},ema={trig['ema_cross']},rsi={trig['rsi']},"
+                f"vol={trig['volume']},sent={trig['sentiment']}"
+                + (f",talib_adx={trig['talib_adx']}" if "talib_adx" in trig else "")
             )
             position_manager.add_position(
                 symbol=symbol,
@@ -385,6 +394,7 @@ def evaluate_and_trade() -> None:
                 confidence=signal["confidence"],
                 close=signal["close"],
                 rsi=signal["rsi"],
+                confluence_total_slots=signal["confluence_total_slots"],
             )
             assessment_logger.info(
                 "symbol=%s decision=BUY reason=%s direction=%s confidence=%d long=%d short=%d sentiment=%.2f close=%.2f rsi=%.1f",
@@ -474,7 +484,16 @@ def main() -> None:
     logger.info("Watchlist: %s", config.WATCHLIST)
     logger.info("Capital: $%s | Max position: %.0f%%", config.CAPITAL_USD, config.MAX_POSITION_SIZE * 100)
     logger.info("PDT limit: %d per rolling 5 days", config.MAX_DAY_TRADES_ROLLING_5_DAYS)
-    logger.info("Signal confluence: %d of 5 required", config.SIGNAL_CONFLUENCE)
+    max_chk = config.get_confluence_max_slots(None)
+    logger.info(
+        "Signal confluence: %d of up to %d checks | TA-Lib=%s mode=%s ADX period=%d min=%s",
+        config.SIGNAL_CONFLUENCE,
+        max_chk,
+        config.USE_TALIB,
+        config.TALIB_CONFIRMATION_MODE,
+        config.ADX_PERIOD,
+        config.ADX_MIN,
+    )
     logger.info("=" * 60)
 
     scheduler = create_scheduler()

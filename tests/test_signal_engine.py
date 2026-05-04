@@ -104,6 +104,7 @@ def test_signal_has_required_keys(engine):
         f"ema{config.TREND_FILTER_EMA}",
         "trend_filter_blocked",
         "rsi", "volume", "vol_avg20", "atr", "sentiment",
+        "adx", "confluence_total_slots", "confluence_required",
         "long_signals", "short_signals",
     ]
     for key in required_keys:
@@ -111,16 +112,19 @@ def test_signal_has_required_keys(engine):
 
 
 def test_confluence_threshold(engine, monkeypatch):
-    """Verify evaluate_signals uses config.SIGNAL_CONFLUENCE dynamically."""
+    """Verify evaluate_signals uses per-ticker signal_confluence."""
     df = _make_bars(60, base_price=100.0, trend="up")
     df.loc[df.index[-1], "volume"] = df["volume"].mean() * 3
 
-    # With default threshold, trend should usually trigger a long direction.
     baseline = engine.evaluate_signals(df, sentiment_score=0.8)
     assert baseline is not None
 
-    # Raise threshold above available signals and verify direction no longer triggers.
-    monkeypatch.setattr(config, "SIGNAL_CONFLUENCE", 6)
-    stricter = engine.evaluate_signals(df, sentiment_score=0.8)
+    # Impossible to score 6/6 when ADX can never pass (threshold @ 999).
+    monkeypatch.setitem(
+        config.TICKER_CONFIG,
+        "TEST",
+        {"use_talib": True, "signal_confluence": 6, "adx_min": 999.0},
+    )
+    stricter = engine.evaluate_signals(df, sentiment_score=0.8, symbol="TEST")
     assert stricter is not None
     assert stricter["direction"] is None
