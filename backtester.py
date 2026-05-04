@@ -324,6 +324,23 @@ class Backtester:
         )
         return aligned["sentiment_score"].fillna(fallback_score).astype(float)
 
+    @staticmethod
+    def _strategy_config_for_symbol(symbol: str) -> Dict[str, Any]:
+        """Return the effective strategy config values used for a symbol."""
+        cfg = config.get_ticker_config(symbol)
+        return {
+            "stop_atr_mult": float(cfg["stop_atr_mult"]),
+            "target_atr_mult": float(cfg["target_atr_mult"]),
+            "rsi_long_min": float(cfg["rsi_long_min"]),
+            "rsi_short_max": float(cfg["rsi_short_max"]),
+            "sentiment_threshold": float(cfg["sentiment_threshold"]),
+            "min_atr": float(cfg["min_atr"]),
+            "volume_multiplier": float(cfg["volume_multiplier"]),
+            "position_size_pct": float(cfg["position_size_pct"]),
+            "signal_confluence": int(cfg["signal_confluence"]),
+            "trade_directions": list(cfg["trade_directions"]),
+        }
+
     def run(
         self,
         symbol: str,
@@ -615,6 +632,11 @@ class Backtester:
         self.trades = trades
         return self._compute_summary(
             trades, symbol, start, end, signal_diagnostics=diag.to_dict()
+            trades,
+            symbol,
+            start,
+            end,
+            strategy_config=self._strategy_config_for_symbol(symbol),
         )
 
     def _compute_summary(
@@ -625,13 +647,16 @@ class Backtester:
         end: datetime,
         *,
         signal_diagnostics: Optional[Dict[str, Any]] = None,
+        strategy_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Compute summary statistics from a list of backtest trades."""
+        strategy_config = strategy_config or self._strategy_config_for_symbol(symbol)
         if not trades:
             out: Dict[str, Any] = {
                 "symbol": symbol,
                 "start": str(start),
                 "end": str(end),
+                "strategy_config": strategy_config,
                 "total_trades": 0,
                 "wins": 0,
                 "losses": 0,
@@ -683,6 +708,7 @@ class Backtester:
             "symbol": symbol,
             "start": str(start),
             "end": str(end),
+            "strategy_config": strategy_config,
             "total_trades": len(trades),
             "wins": len(wins),
             "losses": len(losses),
@@ -721,6 +747,19 @@ class Backtester:
         print(f"Total P&L:     ${summary.get('total_pnl', 0):.2f}")
         print(f"Avg P&L/Trade: ${summary.get('avg_pnl', 0):.2f}")
         print(f"Max Drawdown:  ${summary.get('max_drawdown', 0):.2f}")
+        cfg = summary.get("strategy_config")
+        if cfg:
+            print("Strategy Config:")
+            print(f"  stop_atr_mult:       {cfg.get('stop_atr_mult')}")
+            print(f"  target_atr_mult:     {cfg.get('target_atr_mult')}")
+            print(f"  rsi_long_min:        {cfg.get('rsi_long_min')}")
+            print(f"  rsi_short_max:       {cfg.get('rsi_short_max')}")
+            print(f"  sentiment_threshold: {cfg.get('sentiment_threshold')}")
+            print(f"  min_atr:             {cfg.get('min_atr')}")
+            print(f"  volume_multiplier:   {cfg.get('volume_multiplier')}")
+            print(f"  position_size_pct:   {cfg.get('position_size_pct')}")
+            print(f"  signal_confluence:   {cfg.get('signal_confluence')}")
+            print(f"  trade_directions:    {cfg.get('trade_directions')}")
         print(f"{'='*60}")
 
         if summary.get("trade_log"):
