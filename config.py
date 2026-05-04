@@ -122,7 +122,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "rsi_long_min": 55,          
         "rsi_short_max": 45,         
         "sentiment_threshold": 0.60, 
-        "min_atr": 0.55,             
+        "min_atr": 0.0,             
         "volume_multiplier": 1.5,    
         "position_size_pct": 0.06,   
         "signal_confluence": 5,      
