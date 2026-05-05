@@ -1,13 +1,14 @@
 """Technical indicator logic — VWAP, EMA, RSI, ATR, Volume confluence model."""
 
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import pandas_ta_classic as ta
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
-from alpaca.data.timeframe import TimeFrame
+from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 
 import config
 from stock_bars import get_stock_bars_sip_safe
@@ -122,17 +123,51 @@ class SignalEngine:
     def fetch_bars(self, symbol: str, limit: int = 100) -> Optional[pd.DataFrame]:
         """Fetch 5-minute OHLCV bars from Alpaca."""
         try:
+            effective_limit = 78
+            end_utc = pd.Timestamp.now(tz="UTC")
+            # Primary rolling window sized for 78 x 5-minute candles (+buffer).
+            start_utc = end_utc - timedelta(minutes=max((effective_limit * 5) + 15, 90))
             request = StockBarsRequest(
                 symbol_or_symbols=symbol,
-                timeframe=TimeFrame.Minute,
-                limit=limit,
+                timeframe=TimeFrame(5, TimeFrameUnit.Minute),
+                start=start_utc.to_pydatetime(),
+                end=end_utc.to_pydatetime(),
+                limit=effective_limit,
                 feed=config.ALPACA_BARS_FEED,
             )
             bars = get_stock_bars_sip_safe(self.data_client, request)
             df = bars.df
             if df.empty:
-                logger.warning("No bars returned for %s", symbol)
-                return None
+                # Out-of-hours can legitimately have no recent bars. Retry with a wider window
+                # and keep the same timeframe/limit to get the latest available completed bars.
+                wide_start_utc = end_utc - timedelta(hours=24)
+                wide_request = StockBarsRequest(
+                    symbol_or_symbols=symbol,
+                    timeframe=TimeFrame(5, TimeFrameUnit.Minute),
+                    start=wide_start_utc.to_pydatetime(),
+                    end=end_utc.to_pydatetime(),
+                    limit=effective_limit,
+                    feed=config.ALPACA_BARS_FEED,
+                )
+                bars = get_stock_bars_sip_safe(self.data_client, wide_request)
+                df = bars.df
+                if df.empty:
+                    logger.warning("No bars returned for %s (primary and 24h fallback)", symbol)
+                    return None
+            min_required = _min_bars_required(symbol)
+            if len(df) < min_required:
+                wide_start_utc = end_utc - timedelta(hours=48)
+                wide_request = StockBarsRequest(
+                    symbol_or_symbols=symbol,
+                    timeframe=TimeFrame(5, TimeFrameUnit.Minute),
+                    start=wide_start_utc.to_pydatetime(),
+                    end=end_utc.to_pydatetime(),
+                    limit=effective_limit,
+                    feed=config.ALPACA_BARS_FEED,
+                )
+                bars = get_stock_bars_sip_safe(self.data_client, wide_request)
+                if not bars.df.empty:
+                    df = bars.df
             if isinstance(df.index, pd.MultiIndex):
                 df = df.droplevel("symbol")
             df.columns = [str(c).lower() for c in df.columns]
@@ -345,7 +380,6 @@ class SignalEngine:
                         direction, close, ">" if direction == "long" else "<",
                         config.TREND_FILTER_EMA, float(trend_ema),
                     )
-
         return signal
 
     def premarket_scan(self, watchlist: List[str]) -> List[str]:

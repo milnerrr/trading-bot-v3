@@ -1,10 +1,200 @@
-TSLA,n/a,"'Used EV Sales Surge In US As Iran War Drives Oil Spike— Americans Snap Up Sub-$25,000 Models'",0.9425,True
-TSLA,n/a,"""Ford CEO Jim Farley Says Industry Must Make EVs 'More Affordable' As New-Car Costs Strain Buyers""",0.5,False
-TSLA,n/a,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.5,False
-NVDA,n/a,"'Chamath Palihapitiya Warns Power Crunch Could Cripple OpenAI And Anthropic, Says Elon Musk Holds Massive AI Leverage'",0.0335,False
-NVDA,n/a,"""'Godfather Of AI' Geoffrey Hinton Said AI Would Replace Radiologists—A Decade Later, Demand Is Surging, Salaries Are Soa""",0.5,False
-NVDA,n/a,'Analyzing NVIDIA In Comparison To Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.5,False
-NVDA,n/a,"""'Nvidia Rival Cerebras Seeks to Raise $3.5 Billion in US IPO' - Bloomberg""",0.5,False
-AAPL,n/a,"""S&P 500 Settles At New High As Apple Shares Gain: Fear Index Remains In 'Greed' Zone""",0.0419,False
-AAPL,n/a,"""5 Stocks In The Spotlight Last Week:  Wall Street's Most Accurate Analysts Weigh In""",0.5,False
-AAPL,n/a,"'Exploring The Competitive Space: Apple Versus Industry Peers In Technology Hardware, Storage &amp; Peripherals'",0.5,False
+TSLA,2026-05-05T09:59:09+00:00,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.9367,False
+TSLA,2026-05-05T09:49:49+00:00,"""Elon Musk's Massive Tesla Paycheck, 10 Million FSD Goals In Spotlight As Regulatory Storm Reportedly Brews In Europe""",0.8707,False
+TSLA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+TSLA,2026-05-05T07:36:35+00:00,'Tesla Vs BYD Is Heating Up Again: Elon Musk Pushes Aggressive Europe Expansion While BYD Stumbles In China',0.4425,False
+TSLA,2026-05-05T06:51:58+00:00,"""'Tesla faces EU skepticism over automated-driving tech, records show' - Reuters Exclusive""",0.5721,False
+TSLA,2026-05-05T04:56:30+00:00,"'Elon Musk Settles SEC Twitter Disclosure Lawsuit For $1.5 Million, Avoids Admitting Wrongdoing'",0.6028,False
+TSLA,2026-05-04T22:25:13+00:00,"""Tesla Brand Recovery? New Survey Shows EV Giant Top Rating For US Loyalty – Palihapitiya Says 'Once You Drive A Tesla…'""",0.6701,False
+TSLA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+TSLA,2026-05-04T17:34:04+00:00,"'Stock Market Today: Oil Jumps 5%, S&P 500 Drops As Iran Strikes UAE Port'",0.9281,False
+TSLA,2026-05-04T17:00:14+00:00,"""Elon Musk Predicts Greg Brockman, Sam Altman 'Will Be The Most Hated Men In America'""",0.4965,False
+AMZN,2026-05-05T10:29:57+00:00,"""Amazon's AI Gold Rush Lifts Backlog, Growth Outlook Sharply Higher: Analyst""",0.9478,True
+AMZN,2026-05-05T09:59:19+00:00,"""Inquiry Into Amazon.com's Competitor Dynamics In Broadline Retail Industry""",0.9221,False
+AMZN,2026-05-05T09:51:36+00:00,"'Forget Space Data Centers, This Peter Thiel-Backed Start Up Raised Millions To Fuel Ocean-Powered Compute System'",0.7954,False
+AMZN,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AMZN,2026-05-05T08:43:14+00:00,'ServiceNow Sets $30 Billion Subscription Revenue Target By 2030 As AI-Led Growth Strategy Accelerates',0.6422,True
+AMZN,2026-05-05T07:44:57+00:00,"""Jim Cramer Says 'Overheated' Storage Stocks Still Have Room To Run: SanDisk, Seagate, Western Digital Will 'Gallop' High""",0.4668,False
+AMZN,2026-05-05T03:43:36+00:00,"'Amazon CEO Andy Jassy Defends $200 Billion AI Spending Blitz, Says It Will Drive Long-Term Investor Rewards'",0.705,False
+AMZN,2026-05-04T21:47:56+00:00,"""'Anthropic and FIS Are Building an AI Agent to Help Banks Police Financial Crimes'- WSJ""",0.8223,False
+AMZN,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AMZN,2026-05-04T19:51:25+00:00,"""Kevin O'Leary's $115 Billion AI Bet Has More Than One Problem""",0.9301,False
+AAPL,2026-05-05T09:59:00+00:00,"'Competitor Analysis: Evaluating Apple And Competitors In Technology Hardware, Storage &amp; Peripherals Industry'",0.9222,False
+AAPL,2026-05-05T09:29:48+00:00,"""What's Going On With Apple Stock Tuesday?""",0.5274,False
+AAPL,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AAPL,2026-05-05T08:42:38+00:00,"'Apple Eyes US Chip Production With Intel, Samsung To Reduce TSMC Reliance: Report'",0.8651,True
+AAPL,2026-05-05T06:50:58+00:00,"""'Apple Explores Using Intel and Samsung to Build Main Device Chips in the US' - Bloomberg""",0.7765,False
+AAPL,2026-05-05T04:42:55+00:00,"""Apple Urges Supreme Court To Block Contempt Order In Epic Games Battle—Tim Sweeney Accuses AAPL Of 'Stall Tactics'""",0.9263,False
+AAPL,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+AAPL,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AAPL,2026-05-04T18:13:32+00:00,"""'Apple Plans to Let Users Build Their Own Passes in iOS 27 Wallet App' - Bloomberg""",0.8573,False
+AAPL,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-05T09:58:39+00:00,'In-Depth Analysis: NVIDIA Versus Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.8294,False
+NVDA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+NVDA,2026-05-05T07:16:25+00:00,"'AMD Earnings Put Wall Street On Edge As Shay Boloor Warns AI Hype May Be Running Ahead Of Revenue, But Jim Cramer Sees M'",0.8,False
+NVDA,2026-05-05T06:28:14+00:00,"""Why Altimeter Sold Microsoft For Nvidia, SK Hynix: CEO Gerstner Warns Investors Must 'Make Choices' Between Software And""",0.6653,False
+NVDA,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+NVDA,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+NVDA,2026-05-04T19:11:36+00:00,"""Bill Ackman Deploys $1.75B Of New IPO Cash Into AI Trade: 'Every Company Is An AI Company'""",0.8481,False
+NVDA,2026-05-04T18:48:17+00:00,"""SanDisk Stock Crushes Nvidia With 45x Returns, Becomes S&P 500's Best""",0.8401,True
+NVDA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-04T17:44:01+00:00,"""Nvidia's Forbidden Fruit: Chinese Buyers Shell Out $1M Per B300 Server""",0.541,False
+TSLA,2026-05-05T09:59:09+00:00,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.9367,False
+TSLA,2026-05-05T09:49:49+00:00,"""Elon Musk's Massive Tesla Paycheck, 10 Million FSD Goals In Spotlight As Regulatory Storm Reportedly Brews In Europe""",0.8707,False
+TSLA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+TSLA,2026-05-05T07:36:35+00:00,'Tesla Vs BYD Is Heating Up Again: Elon Musk Pushes Aggressive Europe Expansion While BYD Stumbles In China',0.4425,False
+TSLA,2026-05-05T06:51:58+00:00,"""'Tesla faces EU skepticism over automated-driving tech, records show' - Reuters Exclusive""",0.5721,False
+TSLA,2026-05-05T04:56:30+00:00,"'Elon Musk Settles SEC Twitter Disclosure Lawsuit For $1.5 Million, Avoids Admitting Wrongdoing'",0.6028,False
+TSLA,2026-05-04T22:25:13+00:00,"""Tesla Brand Recovery? New Survey Shows EV Giant Top Rating For US Loyalty – Palihapitiya Says 'Once You Drive A Tesla…'""",0.6701,False
+TSLA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+TSLA,2026-05-04T17:34:04+00:00,"'Stock Market Today: Oil Jumps 5%, S&P 500 Drops As Iran Strikes UAE Port'",0.9281,False
+TSLA,2026-05-04T17:00:14+00:00,"""Elon Musk Predicts Greg Brockman, Sam Altman 'Will Be The Most Hated Men In America'""",0.4965,False
+AMZN,2026-05-05T10:29:57+00:00,"""Amazon's AI Gold Rush Lifts Backlog, Growth Outlook Sharply Higher: Analyst""",0.9478,True
+AMZN,2026-05-05T09:59:19+00:00,"""Inquiry Into Amazon.com's Competitor Dynamics In Broadline Retail Industry""",0.9221,False
+AMZN,2026-05-05T09:51:36+00:00,"'Forget Space Data Centers, This Peter Thiel-Backed Start Up Raised Millions To Fuel Ocean-Powered Compute System'",0.7954,False
+AMZN,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AMZN,2026-05-05T08:43:14+00:00,'ServiceNow Sets $30 Billion Subscription Revenue Target By 2030 As AI-Led Growth Strategy Accelerates',0.6422,True
+AMZN,2026-05-05T07:44:57+00:00,"""Jim Cramer Says 'Overheated' Storage Stocks Still Have Room To Run: SanDisk, Seagate, Western Digital Will 'Gallop' High""",0.4668,False
+AMZN,2026-05-05T03:43:36+00:00,"'Amazon CEO Andy Jassy Defends $200 Billion AI Spending Blitz, Says It Will Drive Long-Term Investor Rewards'",0.705,False
+AMZN,2026-05-04T21:47:56+00:00,"""'Anthropic and FIS Are Building an AI Agent to Help Banks Police Financial Crimes'- WSJ""",0.8223,False
+AMZN,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AMZN,2026-05-04T19:51:25+00:00,"""Kevin O'Leary's $115 Billion AI Bet Has More Than One Problem""",0.9301,False
+AAPL,2026-05-05T10:45:15+00:00,"""iPhone 17 Rules, Becomes World's Best-Selling Smartphone""",0.7823,True
+AAPL,2026-05-05T09:59:00+00:00,"'Competitor Analysis: Evaluating Apple And Competitors In Technology Hardware, Storage &amp; Peripherals Industry'",0.9222,False
+AAPL,2026-05-05T09:29:48+00:00,"""What's Going On With Apple Stock Tuesday?""",0.5274,False
+AAPL,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AAPL,2026-05-05T08:42:38+00:00,"'Apple Eyes US Chip Production With Intel, Samsung To Reduce TSMC Reliance: Report'",0.8651,True
+AAPL,2026-05-05T06:50:58+00:00,"""'Apple Explores Using Intel and Samsung to Build Main Device Chips in the US' - Bloomberg""",0.7765,False
+AAPL,2026-05-05T04:42:55+00:00,"""Apple Urges Supreme Court To Block Contempt Order In Epic Games Battle—Tim Sweeney Accuses AAPL Of 'Stall Tactics'""",0.9263,False
+AAPL,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+AAPL,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AAPL,2026-05-04T18:13:32+00:00,"""'Apple Plans to Let Users Build Their Own Passes in iOS 27 Wallet App' - Bloomberg""",0.8573,False
+NVDA,2026-05-05T09:58:39+00:00,'In-Depth Analysis: NVIDIA Versus Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.8294,False
+NVDA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+NVDA,2026-05-05T07:16:25+00:00,"'AMD Earnings Put Wall Street On Edge As Shay Boloor Warns AI Hype May Be Running Ahead Of Revenue, But Jim Cramer Sees M'",0.8,False
+NVDA,2026-05-05T06:28:14+00:00,"""Why Altimeter Sold Microsoft For Nvidia, SK Hynix: CEO Gerstner Warns Investors Must 'Make Choices' Between Software And""",0.6653,False
+NVDA,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+NVDA,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+NVDA,2026-05-04T19:11:36+00:00,"""Bill Ackman Deploys $1.75B Of New IPO Cash Into AI Trade: 'Every Company Is An AI Company'""",0.8481,False
+NVDA,2026-05-04T18:48:17+00:00,"""SanDisk Stock Crushes Nvidia With 45x Returns, Becomes S&P 500's Best""",0.8401,True
+NVDA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-04T17:44:01+00:00,"""Nvidia's Forbidden Fruit: Chinese Buyers Shell Out $1M Per B300 Server""",0.541,False
+TSLA,2026-05-05T09:59:09+00:00,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.9367,False
+TSLA,2026-05-05T09:49:49+00:00,"""Elon Musk's Massive Tesla Paycheck, 10 Million FSD Goals In Spotlight As Regulatory Storm Reportedly Brews In Europe""",0.8707,False
+TSLA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+TSLA,2026-05-05T07:36:35+00:00,'Tesla Vs BYD Is Heating Up Again: Elon Musk Pushes Aggressive Europe Expansion While BYD Stumbles In China',0.4425,False
+TSLA,2026-05-05T06:51:58+00:00,"""'Tesla faces EU skepticism over automated-driving tech, records show' - Reuters Exclusive""",0.5721,False
+TSLA,2026-05-05T04:56:30+00:00,"'Elon Musk Settles SEC Twitter Disclosure Lawsuit For $1.5 Million, Avoids Admitting Wrongdoing'",0.6028,False
+TSLA,2026-05-04T22:25:13+00:00,"""Tesla Brand Recovery? New Survey Shows EV Giant Top Rating For US Loyalty – Palihapitiya Says 'Once You Drive A Tesla…'""",0.6701,False
+TSLA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+TSLA,2026-05-04T17:34:04+00:00,"'Stock Market Today: Oil Jumps 5%, S&P 500 Drops As Iran Strikes UAE Port'",0.9281,False
+TSLA,2026-05-04T17:00:14+00:00,"""Elon Musk Predicts Greg Brockman, Sam Altman 'Will Be The Most Hated Men In America'""",0.4965,False
+AMZN,2026-05-05T10:29:57+00:00,"""Amazon's AI Gold Rush Lifts Backlog, Growth Outlook Sharply Higher: Analyst""",0.9478,True
+AMZN,2026-05-05T09:59:19+00:00,"""Inquiry Into Amazon.com's Competitor Dynamics In Broadline Retail Industry""",0.9221,False
+AMZN,2026-05-05T09:51:36+00:00,"'Forget Space Data Centers, This Peter Thiel-Backed Start Up Raised Millions To Fuel Ocean-Powered Compute System'",0.7954,False
+AMZN,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AMZN,2026-05-05T08:43:14+00:00,'ServiceNow Sets $30 Billion Subscription Revenue Target By 2030 As AI-Led Growth Strategy Accelerates',0.6422,True
+AMZN,2026-05-05T07:44:57+00:00,"""Jim Cramer Says 'Overheated' Storage Stocks Still Have Room To Run: SanDisk, Seagate, Western Digital Will 'Gallop' High""",0.4668,False
+AMZN,2026-05-05T03:43:36+00:00,"'Amazon CEO Andy Jassy Defends $200 Billion AI Spending Blitz, Says It Will Drive Long-Term Investor Rewards'",0.705,False
+AMZN,2026-05-04T21:47:56+00:00,"""'Anthropic and FIS Are Building an AI Agent to Help Banks Police Financial Crimes'- WSJ""",0.8223,False
+AMZN,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AMZN,2026-05-04T19:51:25+00:00,"""Kevin O'Leary's $115 Billion AI Bet Has More Than One Problem""",0.9301,False
+AAPL,2026-05-05T10:45:15+00:00,"""iPhone 17 Rules, Becomes World's Best-Selling Smartphone""",0.7823,True
+AAPL,2026-05-05T09:59:00+00:00,"'Competitor Analysis: Evaluating Apple And Competitors In Technology Hardware, Storage &amp; Peripherals Industry'",0.9222,False
+AAPL,2026-05-05T09:29:48+00:00,"""What's Going On With Apple Stock Tuesday?""",0.5274,False
+AAPL,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AAPL,2026-05-05T08:42:38+00:00,"'Apple Eyes US Chip Production With Intel, Samsung To Reduce TSMC Reliance: Report'",0.8651,True
+AAPL,2026-05-05T06:50:58+00:00,"""'Apple Explores Using Intel and Samsung to Build Main Device Chips in the US' - Bloomberg""",0.7765,False
+AAPL,2026-05-05T04:42:55+00:00,"""Apple Urges Supreme Court To Block Contempt Order In Epic Games Battle—Tim Sweeney Accuses AAPL Of 'Stall Tactics'""",0.9263,False
+AAPL,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+AAPL,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AAPL,2026-05-04T18:13:32+00:00,"""'Apple Plans to Let Users Build Their Own Passes in iOS 27 Wallet App' - Bloomberg""",0.8573,False
+NVDA,2026-05-05T09:58:39+00:00,'In-Depth Analysis: NVIDIA Versus Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.8294,False
+NVDA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+NVDA,2026-05-05T07:16:25+00:00,"'AMD Earnings Put Wall Street On Edge As Shay Boloor Warns AI Hype May Be Running Ahead Of Revenue, But Jim Cramer Sees M'",0.8,False
+NVDA,2026-05-05T06:28:14+00:00,"""Why Altimeter Sold Microsoft For Nvidia, SK Hynix: CEO Gerstner Warns Investors Must 'Make Choices' Between Software And""",0.6653,False
+NVDA,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+NVDA,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+NVDA,2026-05-04T19:11:36+00:00,"""Bill Ackman Deploys $1.75B Of New IPO Cash Into AI Trade: 'Every Company Is An AI Company'""",0.8481,False
+NVDA,2026-05-04T18:48:17+00:00,"""SanDisk Stock Crushes Nvidia With 45x Returns, Becomes S&P 500's Best""",0.8401,True
+NVDA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-04T17:44:01+00:00,"""Nvidia's Forbidden Fruit: Chinese Buyers Shell Out $1M Per B300 Server""",0.541,False
+TSLA,2026-05-05T09:59:09+00:00,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.9367,False
+TSLA,2026-05-05T09:49:49+00:00,"""Elon Musk's Massive Tesla Paycheck, 10 Million FSD Goals In Spotlight As Regulatory Storm Reportedly Brews In Europe""",0.8707,False
+TSLA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+TSLA,2026-05-05T07:36:35+00:00,'Tesla Vs BYD Is Heating Up Again: Elon Musk Pushes Aggressive Europe Expansion While BYD Stumbles In China',0.4425,False
+TSLA,2026-05-05T06:51:58+00:00,"""'Tesla faces EU skepticism over automated-driving tech, records show' - Reuters Exclusive""",0.5721,False
+TSLA,2026-05-05T04:56:30+00:00,"'Elon Musk Settles SEC Twitter Disclosure Lawsuit For $1.5 Million, Avoids Admitting Wrongdoing'",0.6028,False
+TSLA,2026-05-04T22:25:13+00:00,"""Tesla Brand Recovery? New Survey Shows EV Giant Top Rating For US Loyalty – Palihapitiya Says 'Once You Drive A Tesla…'""",0.6701,False
+TSLA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+TSLA,2026-05-04T17:34:04+00:00,"'Stock Market Today: Oil Jumps 5%, S&P 500 Drops As Iran Strikes UAE Port'",0.9281,False
+TSLA,2026-05-04T17:00:14+00:00,"""Elon Musk Predicts Greg Brockman, Sam Altman 'Will Be The Most Hated Men In America'""",0.4965,False
+AMZN,2026-05-05T10:29:57+00:00,"""Amazon's AI Gold Rush Lifts Backlog, Growth Outlook Sharply Higher: Analyst""",0.9478,True
+AMZN,2026-05-05T09:59:19+00:00,"""Inquiry Into Amazon.com's Competitor Dynamics In Broadline Retail Industry""",0.9221,False
+AMZN,2026-05-05T09:51:36+00:00,"'Forget Space Data Centers, This Peter Thiel-Backed Start Up Raised Millions To Fuel Ocean-Powered Compute System'",0.7954,False
+AMZN,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AMZN,2026-05-05T08:43:14+00:00,'ServiceNow Sets $30 Billion Subscription Revenue Target By 2030 As AI-Led Growth Strategy Accelerates',0.6422,True
+AMZN,2026-05-05T07:44:57+00:00,"""Jim Cramer Says 'Overheated' Storage Stocks Still Have Room To Run: SanDisk, Seagate, Western Digital Will 'Gallop' High""",0.4668,False
+AMZN,2026-05-05T03:43:36+00:00,"'Amazon CEO Andy Jassy Defends $200 Billion AI Spending Blitz, Says It Will Drive Long-Term Investor Rewards'",0.705,False
+AMZN,2026-05-04T21:47:56+00:00,"""'Anthropic and FIS Are Building an AI Agent to Help Banks Police Financial Crimes'- WSJ""",0.8223,False
+AMZN,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AMZN,2026-05-04T19:51:25+00:00,"""Kevin O'Leary's $115 Billion AI Bet Has More Than One Problem""",0.9301,False
+AAPL,2026-05-05T10:45:15+00:00,"""iPhone 17 Rules, Becomes World's Best-Selling Smartphone""",0.7823,True
+AAPL,2026-05-05T09:59:00+00:00,"'Competitor Analysis: Evaluating Apple And Competitors In Technology Hardware, Storage &amp; Peripherals Industry'",0.9222,False
+AAPL,2026-05-05T09:29:48+00:00,"""What's Going On With Apple Stock Tuesday?""",0.5274,False
+AAPL,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AAPL,2026-05-05T08:42:38+00:00,"'Apple Eyes US Chip Production With Intel, Samsung To Reduce TSMC Reliance: Report'",0.8651,True
+AAPL,2026-05-05T06:50:58+00:00,"""'Apple Explores Using Intel and Samsung to Build Main Device Chips in the US' - Bloomberg""",0.7765,False
+AAPL,2026-05-05T04:42:55+00:00,"""Apple Urges Supreme Court To Block Contempt Order In Epic Games Battle—Tim Sweeney Accuses AAPL Of 'Stall Tactics'""",0.9263,False
+AAPL,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+AAPL,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AAPL,2026-05-04T18:13:32+00:00,"""'Apple Plans to Let Users Build Their Own Passes in iOS 27 Wallet App' - Bloomberg""",0.8573,False
+NVDA,2026-05-05T09:58:39+00:00,'In-Depth Analysis: NVIDIA Versus Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.8294,False
+NVDA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+NVDA,2026-05-05T07:16:25+00:00,"'AMD Earnings Put Wall Street On Edge As Shay Boloor Warns AI Hype May Be Running Ahead Of Revenue, But Jim Cramer Sees M'",0.8,False
+NVDA,2026-05-05T06:28:14+00:00,"""Why Altimeter Sold Microsoft For Nvidia, SK Hynix: CEO Gerstner Warns Investors Must 'Make Choices' Between Software And""",0.6653,False
+NVDA,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+NVDA,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+NVDA,2026-05-04T19:11:36+00:00,"""Bill Ackman Deploys $1.75B Of New IPO Cash Into AI Trade: 'Every Company Is An AI Company'""",0.8481,False
+NVDA,2026-05-04T18:48:17+00:00,"""SanDisk Stock Crushes Nvidia With 45x Returns, Becomes S&P 500's Best""",0.8401,True
+NVDA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-04T17:44:01+00:00,"""Nvidia's Forbidden Fruit: Chinese Buyers Shell Out $1M Per B300 Server""",0.541,False
+TSLA,2026-05-05T09:59:09+00:00,'Market Analysis: Tesla And Competitors In Automobiles Industry',0.9367,False
+TSLA,2026-05-05T09:49:49+00:00,"""Elon Musk's Massive Tesla Paycheck, 10 Million FSD Goals In Spotlight As Regulatory Storm Reportedly Brews In Europe""",0.8707,False
+TSLA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+TSLA,2026-05-05T07:36:35+00:00,'Tesla Vs BYD Is Heating Up Again: Elon Musk Pushes Aggressive Europe Expansion While BYD Stumbles In China',0.4425,False
+TSLA,2026-05-05T06:51:58+00:00,"""'Tesla faces EU skepticism over automated-driving tech, records show' - Reuters Exclusive""",0.5721,False
+TSLA,2026-05-05T04:56:30+00:00,"'Elon Musk Settles SEC Twitter Disclosure Lawsuit For $1.5 Million, Avoids Admitting Wrongdoing'",0.6028,False
+TSLA,2026-05-04T22:25:13+00:00,"""Tesla Brand Recovery? New Survey Shows EV Giant Top Rating For US Loyalty – Palihapitiya Says 'Once You Drive A Tesla…'""",0.6701,False
+TSLA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+TSLA,2026-05-04T17:34:04+00:00,"'Stock Market Today: Oil Jumps 5%, S&P 500 Drops As Iran Strikes UAE Port'",0.9281,False
+TSLA,2026-05-04T17:00:14+00:00,"""Elon Musk Predicts Greg Brockman, Sam Altman 'Will Be The Most Hated Men In America'""",0.4965,False
+AMZN,2026-05-05T10:29:57+00:00,"""Amazon's AI Gold Rush Lifts Backlog, Growth Outlook Sharply Higher: Analyst""",0.9478,True
+AMZN,2026-05-05T09:59:19+00:00,"""Inquiry Into Amazon.com's Competitor Dynamics In Broadline Retail Industry""",0.9221,False
+AMZN,2026-05-05T09:51:36+00:00,"'Forget Space Data Centers, This Peter Thiel-Backed Start Up Raised Millions To Fuel Ocean-Powered Compute System'",0.7954,False
+AMZN,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AMZN,2026-05-05T08:43:14+00:00,'ServiceNow Sets $30 Billion Subscription Revenue Target By 2030 As AI-Led Growth Strategy Accelerates',0.6422,True
+AMZN,2026-05-05T07:44:57+00:00,"""Jim Cramer Says 'Overheated' Storage Stocks Still Have Room To Run: SanDisk, Seagate, Western Digital Will 'Gallop' High""",0.4668,False
+AMZN,2026-05-05T03:43:36+00:00,"'Amazon CEO Andy Jassy Defends $200 Billion AI Spending Blitz, Says It Will Drive Long-Term Investor Rewards'",0.705,False
+AMZN,2026-05-04T21:47:56+00:00,"""'Anthropic and FIS Are Building an AI Agent to Help Banks Police Financial Crimes'- WSJ""",0.8223,False
+AMZN,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AMZN,2026-05-04T19:51:25+00:00,"""Kevin O'Leary's $115 Billion AI Bet Has More Than One Problem""",0.9301,False
+AAPL,2026-05-05T10:45:15+00:00,"""iPhone 17 Rules, Becomes World's Best-Selling Smartphone""",0.7823,True
+AAPL,2026-05-05T09:59:00+00:00,"'Competitor Analysis: Evaluating Apple And Competitors In Technology Hardware, Storage &amp; Peripherals Industry'",0.9222,False
+AAPL,2026-05-05T09:29:48+00:00,"""What's Going On With Apple Stock Tuesday?""",0.5274,False
+AAPL,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+AAPL,2026-05-05T08:42:38+00:00,"'Apple Eyes US Chip Production With Intel, Samsung To Reduce TSMC Reliance: Report'",0.8651,True
+AAPL,2026-05-05T06:50:58+00:00,"""'Apple Explores Using Intel and Samsung to Build Main Device Chips in the US' - Bloomberg""",0.7765,False
+AAPL,2026-05-05T04:42:55+00:00,"""Apple Urges Supreme Court To Block Contempt Order In Epic Games Battle—Tim Sweeney Accuses AAPL Of 'Stall Tactics'""",0.9263,False
+AAPL,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+AAPL,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+AAPL,2026-05-04T18:13:32+00:00,"""'Apple Plans to Let Users Build Their Own Passes in iOS 27 Wallet App' - Bloomberg""",0.8573,False
+NVDA,2026-05-05T09:58:39+00:00,'In-Depth Analysis: NVIDIA Versus Competitors In Semiconductors &amp; Semiconductor Equipment Industry',0.8294,False
+NVDA,2026-05-05T09:01:32+00:00,"""Roundhill Files for 'Magnificent Seven Plus' ETF With AI, Space Twist""",0.8283,False
+NVDA,2026-05-05T07:16:25+00:00,"'AMD Earnings Put Wall Street On Edge As Shay Boloor Warns AI Hype May Be Running Ahead Of Revenue, But Jim Cramer Sees M'",0.8,False
+NVDA,2026-05-05T06:28:14+00:00,"""Why Altimeter Sold Microsoft For Nvidia, SK Hynix: CEO Gerstner Warns Investors Must 'Make Choices' Between Software And""",0.6653,False
+NVDA,2026-05-04T22:58:29+00:00,"'Congresswoman Ditches Magnificent Seven Stocks, Including The Year-To-Date Leader'",0.9534,False
+NVDA,2026-05-04T20:26:27+00:00,"'Ross Gerber, Dan Ives Bet On The Same 9 Stocks – Some Might Surprise You'",0.9039,False
+NVDA,2026-05-04T19:11:36+00:00,"""Bill Ackman Deploys $1.75B Of New IPO Cash Into AI Trade: 'Every Company Is An AI Company'""",0.8481,False
+NVDA,2026-05-04T18:48:17+00:00,"""SanDisk Stock Crushes Nvidia With 45x Returns, Becomes S&P 500's Best""",0.8401,True
+NVDA,2026-05-04T17:43:12+00:00,"""Palantir Earnings Loom; GameStop's eBay Ambitions; China's Defiance Of US Sanctions""",0.5773,False
+NVDA,2026-05-04T17:44:01+00:00,"""Nvidia's Forbidden Fruit: Chinese Buyers Shell Out $1M Per B300 Server""",0.541,False

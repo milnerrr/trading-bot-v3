@@ -255,7 +255,6 @@ def evaluate_and_trade() -> None:
                     symbol, reason, sentiment_score,
                 )
                 continue
-
             signal = signal_engine.evaluate_signals(df, sentiment_score, symbol=symbol)
             if signal is None:
                 reason = "Insufficient indicator data"
