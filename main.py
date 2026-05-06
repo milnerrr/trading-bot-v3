@@ -15,7 +15,7 @@ import os
 import signal
 import sys
 from datetime import datetime, timezone
-from logging.handlers import RotatingFileHandler
+from typing import Optional
 
 import pandas as pd
 import pytz
@@ -41,8 +41,24 @@ from signal_engine import SignalEngine
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
 LOG_DIR = os.path.join(os.path.dirname(__file__), "data", "logs")
-BOT_LOG_FILE = os.path.join(LOG_DIR, "bot.log")
-ASSESSMENT_LOG_FILE = os.path.join(LOG_DIR, "assessments.log")
+
+_log_session_id: Optional[str] = None
+
+
+def _session_log_id() -> str:
+    """Lazy session stamp so bot + assessment logs stay paired for this process."""
+    global _log_session_id
+    if _log_session_id is None:
+        _log_session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return _log_session_id
+
+
+def _bot_log_path() -> str:
+    return os.path.join(LOG_DIR, f"bot_{_session_log_id()}.log")
+
+
+def _assessment_log_path() -> str:
+    return os.path.join(LOG_DIR, f"assessments_{_session_log_id()}.log")
 
 logger = logging.getLogger(__name__)
 assessment_logger = logging.getLogger("bot.assessment")
@@ -50,6 +66,17 @@ assessment_logger = logging.getLogger("bot.assessment")
 ET = pytz.timezone("US/Eastern")
 
 _live_verbose_logged = 0
+_shutdown_notified = False
+
+
+def _shutdown_reason(signum: Optional[int]) -> str:
+    """Human-readable reason for Discord/lifecycle logging."""
+    if signum is None:
+        return "KeyboardInterrupt / manual shutdown"
+    try:
+        return signal.Signals(signum).name
+    except (ValueError, AttributeError):
+        return f"signal {signum}"
 
 
 def _log_live_verbose_signal(symbol: str, signal: dict) -> None:
@@ -136,7 +163,7 @@ sentiment_analyzer = SentimentAnalyzer()
 
 
 def setup_logging() -> None:
-    """Configure console + rotating file logs for bot runtime and assessments."""
+    """Configure console + per-session file logs for bot runtime and assessments."""
     os.makedirs(LOG_DIR, exist_ok=True)
     formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT)
 
@@ -148,33 +175,27 @@ def setup_logging() -> None:
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)
 
-    bot_file_handler = RotatingFileHandler(
-        BOT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
-    )
+    bot_file_handler = logging.FileHandler(_bot_log_path(), encoding="utf-8")
     bot_file_handler.setFormatter(formatter)
     root_logger.addHandler(bot_file_handler)
 
     assessment_logger.setLevel(logging.INFO)
     assessment_logger.propagate = False
     assessment_logger.handlers = []
-    assessment_file_handler = RotatingFileHandler(
-        ASSESSMENT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
-    )
+    assessment_file_handler = logging.FileHandler(_assessment_log_path(), encoding="utf-8")
     assessment_file_handler.setFormatter(formatter)
     assessment_logger.addHandler(assessment_file_handler)
 
 
 def ensure_assessment_logging() -> None:
-    """Attach assessments.log handler if missing (e.g. manual evaluate_and_trade in a -c one-liner)."""
+    """Attach session assessments log handler if missing (e.g. manual evaluate_and_trade in a -c one-liner)."""
     if assessment_logger.handlers:
         return
     os.makedirs(LOG_DIR, exist_ok=True)
     formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT)
     assessment_logger.setLevel(logging.INFO)
     assessment_logger.propagate = False
-    fh = RotatingFileHandler(
-        ASSESSMENT_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5
-    )
+    fh = logging.FileHandler(_assessment_log_path(), encoding="utf-8")
     fh.setFormatter(formatter)
     assessment_logger.addHandler(fh)
 
@@ -496,6 +517,16 @@ def main() -> None:
     )
     logger.info("=" * 60)
 
+    try:
+        notifier.notify_bot_started(
+            mode=config.MODE,
+            watchlist=list(config.WATCHLIST),
+            bot_log_basename=os.path.basename(_bot_log_path()),
+            assessment_log_basename=os.path.basename(_assessment_log_path()),
+        )
+    except Exception:
+        logger.exception("Failed to send startup Discord notification")
+
     scheduler = create_scheduler()
     scheduler.start()
     logger.info("Scheduler started — jobs registered:")
@@ -504,7 +535,14 @@ def main() -> None:
 
     # Graceful shutdown
     def shutdown(signum, frame):
+        global _shutdown_notified
         logger.info("Shutdown signal received — cleaning up")
+        if not _shutdown_notified:
+            _shutdown_notified = True
+            try:
+                notifier.notify_bot_stopped(_shutdown_reason(signum))
+            except Exception:
+                logger.exception("Failed to send shutdown Discord notification")
         scheduler.shutdown(wait=False)
         # Force close as safety net
         try:

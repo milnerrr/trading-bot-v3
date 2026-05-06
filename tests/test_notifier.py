@@ -140,6 +140,13 @@ def test_no_webhook_url():
     )
     n.notify_active_symbols([], ["TSLA", "NVDA"])
     n.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=3)
+    n.notify_bot_started(
+        mode="paper",
+        watchlist=["TSLA"],
+        bot_log_basename="bot_test.log",
+        assessment_log_basename="assessments_test.log",
+    )
+    n.notify_bot_stopped("SIGINT")
 
 
 def test_notify_active_symbols(notifier):
@@ -167,6 +174,35 @@ def test_notify_market_open(notifier):
         mock_instance.execute.return_value = mock_response
 
         notifier.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=2)
+        mock_instance.add_embed.assert_called_once()
+
+
+def test_notify_bot_started(notifier):
+    """notify_bot_started should send session lifecycle embed with log basenames."""
+    with patch("notifier.DiscordWebhook") as MockWebhook:
+        mock_instance = MockWebhook.return_value
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_instance.execute.return_value = mock_response
+
+        notifier.notify_bot_started(
+            mode="paper",
+            watchlist=["TSLA", "NVDA"],
+            bot_log_basename="bot_20260505_120000.log",
+            assessment_log_basename="assessments_20260505_120000.log",
+        )
+        mock_instance.add_embed.assert_called_once()
+
+
+def test_notify_bot_stopped(notifier):
+    """notify_bot_stopped should send shutdown reason embed."""
+    with patch("notifier.DiscordWebhook") as MockWebhook:
+        mock_instance = MockWebhook.return_value
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_instance.execute.return_value = mock_response
+
+        notifier.notify_bot_stopped("SIGTERM")
         mock_instance.add_embed.assert_called_once()
 
 

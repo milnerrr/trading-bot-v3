@@ -150,6 +150,44 @@ class Notifier:
         self._send(embed)
         logger.info("Notified market open (Discord)")
 
+    def notify_bot_started(
+        self,
+        *,
+        mode: str,
+        watchlist: List[str],
+        bot_log_basename: str,
+        assessment_log_basename: str,
+    ) -> None:
+        """Alert when the bot process starts (new session log files)."""
+        wl = ", ".join(watchlist) if watchlist else "(empty)"
+        embed = DiscordEmbed(
+            title="Bot started",
+            description="Trading bot process is running with a new session log file pair.",
+            color="3498db",
+        )
+        embed.add_embed_field(name="Mode", value=mode.upper(), inline=True)
+        embed.add_embed_field(name="Symbols", value=str(len(watchlist)), inline=True)
+        embed.add_embed_field(name="Watchlist", value=wl[:1020] or "(empty)", inline=False)
+        embed.add_embed_field(
+            name="Session logs",
+            value=f"`{bot_log_basename}` / `{assessment_log_basename}`",
+            inline=False,
+        )
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info("Notified bot started (Discord)")
+
+    def notify_bot_stopped(self, reason: str) -> None:
+        """Alert on graceful shutdown (SIGINT/SIGTERM or manual stop)."""
+        embed = DiscordEmbed(
+            title="Bot stopped",
+            description=f"Shutdown reason: **{reason}**",
+            color="95a5a6",
+        )
+        embed.set_timestamp()
+        self._send(embed)
+        logger.info("Notified bot stopped (Discord): %s", reason)
+
     def notify_exit(self, symbol: str, pnl: float, reason: str) -> None:
         """Alert on position closed."""
         color = "2ecc71" if pnl >= 0 else "e74c3c"
