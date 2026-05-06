@@ -1,7 +1,6 @@
 """Tests for order_executor.py — position sizing and bracket order construction."""
 
-import math
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,46 +17,44 @@ def executor():
         yield ex
 
 
+def _expected_qty(symbol: str, price: float) -> float:
+    return round(
+        config.CAPITAL_USD * config.get_position_size_pct(symbol) / price, 2
+    )
+
+
 def test_calculate_position_size_confluence_5(executor):
     """Per-ticker size uses position_size_pct override."""
     price = 10.0
-    expected = math.floor(
-        config.CAPITAL_USD * config.get_position_size_pct("QQQ") / price
-    )
-    assert executor._calculate_position_size("QQQ", price, 5) == expected
+    assert executor._calculate_position_size("QQQ", price, 5) == _expected_qty("QQQ", price)
 
 
 def test_calculate_position_size_confluence_4(executor):
     """Sizing still uses ticker override regardless of confluence."""
     price = 10.0
-    expected = math.floor(
-        config.CAPITAL_USD * config.get_position_size_pct("AMZN") / price
-    )
-    assert executor._calculate_position_size("AMZN", price, 4) == expected
+    assert executor._calculate_position_size("AMZN", price, 4) == _expected_qty("AMZN", price)
 
 
 def test_calculate_position_size_fallback(executor):
     """Unknown ticker falls back to DEFAULT_CONFIG position size."""
     price = 10.0
-    expected = math.floor(
-        config.CAPITAL_USD * config.get_position_size_pct("UNKNOWN") / price
+    assert executor._calculate_position_size("UNKNOWN", price, 3) == _expected_qty(
+        "UNKNOWN", price
     )
-    assert executor._calculate_position_size("UNKNOWN", price, 3) == expected
 
 
 def test_calculate_position_size_expensive_stock(executor):
-    """Should return 0 for stocks too expensive for the chosen allocation."""
-    price = config.CAPITAL_USD * 10  # Way too expensive
-    assert executor._calculate_position_size("QQQ", price, 5) == 0
+    """When allocation/price rounds to no tradable size, qty is 0."""
+    # QQQ ~8% of $1k => $80 notional; need round(80/price,2)==0 → e.g. price 20_000
+    price = 20_000.0
+    assert executor._calculate_position_size("QQQ", price, 5) == 0.0
 
 
 def test_calculate_position_size_cheap_stock(executor):
     """Should handle cheap stocks correctly."""
     price = 1.0
     qty = executor._calculate_position_size("AMZN", price, 4)
-    assert qty == math.floor(
-        config.CAPITAL_USD * config.get_position_size_pct("AMZN") / price
-    )
+    assert qty == _expected_qty("AMZN", price)
 
 
 def test_submit_bracket_order_market_closed(executor):
@@ -91,12 +88,14 @@ def test_submit_bracket_order_long(executor):
     mock_order.status = "accepted"
     executor.client.submit_order.return_value = mock_order
 
-    # price=$10, AMZN size=0.12 -> floor(0.12 * 1000 / 10) = 12 shares
+    # price=$10 -> round(0.08 * 1000 / 10, 2) = 8 shares (fractional-capable request)
     result = executor.submit_bracket_order(
         symbol="AMZN", side="long", price=10.0, atr=0.50, confluence=4,
     )
 
     assert result is not None
+    submitted = executor.client.submit_order.call_args[0][0]
+    assert submitted.qty == _expected_qty("AMZN", 10.0)
     assert result["symbol"] == "AMZN"
     assert result["side"] == "long"
     assert result["stop"] == round(10.0 - 0.50 * config.get_stop_atr_mult("AMZN"), 2)

@@ -1,11 +1,10 @@
 """Alpaca order placement wrapper — always uses bracket/OCO orders with stop and target."""
 
 import logging
-import math
 from typing import Any, Dict, Optional
 
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderSide, TimeInForce
+from alpaca.trading.enums import OrderSide, OrderType, TimeInForce
 from alpaca.trading.requests import (
     ClosePositionRequest,
     MarketOrderRequest,
@@ -55,11 +54,15 @@ class OrderExecutor:
         _ = confluence  # kept for call-site compatibility and future scaling logic
         return config.get_position_size_pct(symbol)
 
-    def _calculate_position_size(self, symbol: str, price: float, confluence: int) -> int:
-        """Calculate share quantity from capital and confluence-based size."""
+    def _calculate_position_size(self, symbol: str, price: float, confluence: int) -> float:
+        """Share quantity for Alpaca fractional orders (rounded to 2 decimals).
+
+        Uses ``CAPITAL_USD * position_size_pct(symbol)`` vs ``price``. Confluence is
+        ignored for sizing (see ``_position_fraction``).
+        """
         max_dollar = config.CAPITAL_USD * self._position_fraction(symbol, confluence)
-        qty = math.floor(max_dollar / price)
-        return max(qty, 0)
+        qty = round(max_dollar / price, 2)
+        return max(qty, 0.0)
 
     def submit_bracket_order(
         self,
@@ -76,7 +79,7 @@ class OrderExecutor:
             side: 'long' or 'short'.
             price: Current market price for position sizing.
             atr: ATR(14) value for stop/target calculation.
-            confluence: Signal confluence count (4 or 5 selects position size; other → ``MAX_POSITION_SIZE``).
+            confluence: Unused for sizing (passed through for API compatibility).
 
         Returns:
             Dict with order details or None on failure.
@@ -130,8 +133,9 @@ class OrderExecutor:
         try:
             order_request = MarketOrderRequest(
                 symbol=symbol,
-                qty=qty,
+                qty=float(qty),
                 side=order_side,
+                type=OrderType.MARKET,
                 time_in_force=TimeInForce.DAY,
                 order_class="bracket",
                 stop_loss={"stop_price": stop_price},
@@ -139,7 +143,7 @@ class OrderExecutor:
             )
             order = self.client.submit_order(order_request)
             logger.info(
-                "Bracket order submitted: %s %s %d x %s | stop=%.2f target=%.2f | order_id=%s",
+                "Bracket order submitted: %s %s %.4g @ %.2f | stop=%.2f target=%.2f | order_id=%s",
                 side, symbol, qty, price, stop_price, take_profit, order.id,
             )
             return {

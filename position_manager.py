@@ -58,7 +58,7 @@ class PositionManager:
                         "side": side,
                         "unrealized_pnl": unrealized_pnl,
                     }
-                    logger.info("Synced new position: %s %s %.0f @ %.2f", side, symbol, qty, entry_price)
+                    logger.info("Synced new position: %s %s %.4g @ %.2f", side, symbol, qty, entry_price)
                 else:
                     self.positions[symbol]["unrealized_pnl"] = unrealized_pnl
 
