@@ -70,6 +70,31 @@ def test_submit_bracket_order_market_closed(executor):
     assert executor.last_order_skip_reason == "Market closed (order not sent)"
 
 
+def test_submit_bracket_position_size_pct_override(executor):
+    mock_clock = MagicMock()
+    mock_clock.is_open = True
+    executor.client.get_clock.return_value = mock_clock
+    mock_account = MagicMock()
+    mock_account.buying_power = "10000"
+    executor.client.get_account.return_value = mock_account
+    mock_order = MagicMock()
+    mock_order.id = "ovr-id"
+    mock_order.status = "accepted"
+    executor.client.submit_order.return_value = mock_order
+
+    executor.submit_bracket_order(
+        symbol="AMZN",
+        side="long",
+        price=10.0,
+        atr=0.50,
+        confluence=6,
+        position_size_pct=0.03,
+    )
+    submitted = executor.client.submit_order.call_args[0][0]
+    expect_qty = round(config.CAPITAL_USD * 0.03 / 10.0, 2)
+    assert submitted.qty == expect_qty
+
+
 def test_submit_bracket_order_long(executor):
     """Long bracket order should have correct stop/target."""
     # Mock market open

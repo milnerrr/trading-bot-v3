@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backtest config.WATCHLIST in one process with shared daily trade-cap enforcement.
+# Time-aligned portfolio backtest on config.WATCHLIST (live rank + conviction sizing + daily entry cap).
 # Usage: ./run_backtest_watchlist.sh [days] [sentiment]
 #   Defaults: days=30, sentiment=0.6
 set -euo pipefail
@@ -13,7 +13,6 @@ LOG="backtest_logs/backtest_$(date +%Y%m%d_%H%M%S).log"
 echo "========== WATCHLIST $(date -u) =========="
 PYTHONUNBUFFERED=1 python3 backtester.py \
   --watchlist \
-  --portfolio-limit \
   --days "$DAYS" \
   --sentiment "$SENTIMENT" 2>&1 | tee "$LOG"
 echo "Wrote $LOG"

@@ -25,7 +25,7 @@ def test_notify_entry(notifier):
 
         notifier.notify_entry(
             symbol="TSLA", side="long", entry=250.0,
-            stop=245.0, target=257.5, pdt_remaining=2,
+            stop=245.0, target=257.5, entries_remaining_today=7,
         )
 
         MockWebhook.assert_called_once()
@@ -66,18 +66,6 @@ def test_notify_kill_switch(notifier):
         mock_instance.execute.return_value = mock_response
 
         notifier.notify_kill_switch(reason="Daily loss limit", day_pnl=-96.0)
-        mock_instance.add_embed.assert_called_once()
-
-
-def test_notify_pdt_limit(notifier):
-    """notify_pdt_limit should send a red embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_pdt_limit(next_available_date="2026-03-29")
         mock_instance.add_embed.assert_called_once()
 
 
@@ -124,10 +112,9 @@ def test_no_webhook_url():
     """Should not crash when webhook URL is not set."""
     n = Notifier(webhook_url=None)
     # These should all be no-ops, not errors
-    n.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 2)
+    n.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 5)
     n.notify_exit("TSLA", 50.0, "target")
     n.notify_kill_switch("test", -50.0)
-    n.notify_pdt_limit("2026-03-29")
     n.notify_eod_summary(0, 0, 0, 0.0, 0.0, 0)
     n.notify_assessment(
         symbol="TSLA",
@@ -139,7 +126,7 @@ def test_no_webhook_url():
         reason="No confluence reached",
     )
     n.notify_active_symbols([], ["TSLA", "NVDA"])
-    n.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=3)
+    n.notify_market_open(mode="paper", capital_usd=1000, entries_remaining_today=10, max_entries_per_day=10)
     n.notify_bot_started(
         mode="paper",
         watchlist=["TSLA"],
@@ -173,7 +160,12 @@ def test_notify_market_open(notifier):
         mock_response.status_code = 200
         mock_instance.execute.return_value = mock_response
 
-        notifier.notify_market_open(mode="paper", capital_usd=1000, pdt_remaining=2)
+        notifier.notify_market_open(
+            mode="paper",
+            capital_usd=1000,
+            entries_remaining_today=10,
+            max_entries_per_day=10,
+        )
         mock_instance.add_embed.assert_called_once()
 
 
@@ -213,7 +205,7 @@ def test_discord_failure_graceful(notifier):
         mock_instance.execute.side_effect = Exception("Connection refused")
 
         # Should log error but not raise
-        notifier.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 2)
+        notifier.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 5)
 
 
 @pytest.mark.skipif(

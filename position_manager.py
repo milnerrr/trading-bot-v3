@@ -1,4 +1,4 @@
-"""State tracking, EOD close, kill switch layers, PDT rolling counter."""
+"""State tracking, EOD close, kill switch layers."""
 
 import logging
 from datetime import datetime, timedelta
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class PositionManager:
-    """Manages local position state, kill switches, PDT counter, and EOD close."""
+    """Manages local position state, kill switches, and EOD close."""
 
     def __init__(
         self,
@@ -57,6 +57,7 @@ class PositionManager:
                         "entry_price": entry_price,
                         "side": side,
                         "unrealized_pnl": unrealized_pnl,
+                        "composite_score_entry": None,
                     }
                     logger.info("Synced new position: %s %s %.4g @ %.2f", side, symbol, qty, entry_price)
                 else:
@@ -102,6 +103,7 @@ class PositionManager:
         target: float,
         trigger_signals: str = "",
         sentiment_score: float = 0.0,
+        composite_score_entry: Optional[float] = None,
     ) -> Optional[int]:
         """Record a new position locally and in the trade journal.
 
@@ -113,6 +115,7 @@ class PositionManager:
             "side": side,
             "stop": stop,
             "target": target,
+            "composite_score_entry": composite_score_entry,
         }
         trade_id = self.trade_logger.log_entry(
             symbol=symbol,
@@ -127,36 +130,13 @@ class PositionManager:
         return trade_id
 
     # ------------------------------------------------------------------
-    # PDT counter
+    # Daily limits
     # ------------------------------------------------------------------
 
-    def pdt_trades_remaining(self) -> int:
-        """Count day trades in last 5 business days, return remaining allowance."""
-        day_trades = self.trade_logger.get_day_trades_rolling_5_days()
-        used = len(day_trades)
-        remaining = max(config.MAX_DAY_TRADES_ROLLING_5_DAYS - used, 0)
-        logger.debug("PDT: %d used, %d remaining", used, remaining)
-        return remaining
-
-    def record_day_trade(self) -> None:
-        """Called when a same-day open+close completes. Checks PDT limit."""
-        remaining = self.pdt_trades_remaining()
-        if remaining <= 0:
-            next_date = self._next_pdt_available_date()
-            self.notifier.notify_pdt_limit(next_date)
-            logger.warning("PDT limit reached — no new entries until %s", next_date)
-
-    def _next_pdt_available_date(self) -> str:
-        """Estimate when the oldest rolling day trade expires (5 business days from it)."""
-        day_trades = self.trade_logger.get_day_trades_rolling_5_days()
-        if not day_trades:
-            return "now"
-        # Oldest trade in the rolling window
-        oldest_time = min(t["entry_time"] for t in day_trades)
-        oldest_dt = datetime.fromisoformat(oldest_time)
-        # Add ~6 calendar days to cover 5 business days
-        available = oldest_dt + timedelta(days=6)
-        return available.strftime("%Y-%m-%d")
+    def entries_remaining_today(self) -> int:
+        """Slots left for new journal entries opened today (UTC), vs MAX_TRADES_PER_DAY."""
+        opened = len(self.trade_logger.get_trades_today())
+        return max(config.MAX_TRADES_PER_DAY - opened, 0)
 
     # ------------------------------------------------------------------
     # Kill switches
@@ -208,8 +188,7 @@ class PositionManager:
         2. EOD no-new-entries flag
         3. Daily loss limit
         4. Consecutive loss cooldown
-        5. PDT guard
-        6. Max trades today
+        5. Max trades today
         """
         if self._halt_trading:
             logger.info("Trading halted (manual/kill switch)")
@@ -242,11 +221,6 @@ class PositionManager:
             return False
 
         if self._is_in_cooldown():
-            return False
-
-        # PDT guard — hard stop
-        if self.pdt_trades_remaining() <= 0:
-            logger.warning("PDT guard: 0 trades remaining")
             return False
 
         # Max trades today

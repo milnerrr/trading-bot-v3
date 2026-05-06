@@ -23,8 +23,12 @@ def test_max_position_size_range():
 
 
 def test_confluence_position_sizes():
-    assert 0 < config.POSITION_SIZE_CONFLUENCE_4 <= 1.0
-    assert 0 < config.POSITION_SIZE_CONFLUENCE_5 <= 1.0
+    assert 0 < config.POSITION_SIZE_CONFLUENCE_NEAR <= 1.0
+    assert 0 < config.POSITION_SIZE_CONFLUENCE_FULL <= 1.0
+
+
+def test_max_trades_per_day():
+    assert config.MAX_TRADES_PER_DAY >= 1
 
 
 def test_trend_filter_ema():
@@ -33,10 +37,6 @@ def test_trend_filter_ema():
 
 def test_max_daily_loss_pct():
     assert 0 < config.MAX_DAILY_LOSS_PCT <= 1.0
-
-
-def test_pdt_limit():
-    assert config.MAX_DAY_TRADES_ROLLING_5_DAYS >= 1
 
 
 def test_signal_confluence():

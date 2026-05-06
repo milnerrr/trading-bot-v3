@@ -1,4 +1,4 @@
-"""Tests for position_manager.py — PDT counter, kill switches, can_trade()."""
+"""Tests for position_manager.py — kill switches, can_trade(), entries remaining."""
 
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -51,22 +51,17 @@ def test_add_position(pm):
     assert not pm.is_flat()
 
 
-def test_pdt_trades_remaining_empty(pm):
-    """With no trades, should return full PDT allowance."""
-    remaining = pm.pdt_trades_remaining()
-    assert remaining == config.MAX_DAY_TRADES_ROLLING_5_DAYS
+def test_entries_remaining_today_empty(pm):
+    """With no entries logged today, slots should equal MAX_TRADES_PER_DAY."""
+    assert pm.entries_remaining_today() == config.MAX_TRADES_PER_DAY
 
 
-def test_pdt_trades_remaining_after_trades(pm):
-    """PDT remaining should decrease after day trades."""
-    # Log some day trades
-    t1 = pm.trade_logger.log_entry(
+def test_entries_remaining_decrements(pm):
+    """After logging an open entry today, remaining slots decrease."""
+    pm.trade_logger.log_entry(
         symbol="TSLA", entry_price=250, qty=10, side="long", stop=245, target=260,
     )
-    pm.trade_logger.log_exit(t1, exit_price=260, pnl=100, is_day_trade=True)
-
-    remaining = pm.pdt_trades_remaining()
-    assert remaining == config.MAX_DAY_TRADES_ROLLING_5_DAYS - 1
+    assert pm.entries_remaining_today() == config.MAX_TRADES_PER_DAY - 1
 
 
 def test_can_trade_basic(pm):
@@ -137,18 +132,6 @@ def test_can_trade_max_trades_today_counts_open_entries(pm):
 
     result = pm.can_trade()
     assert result is False
-
-
-def test_can_trade_pdt_exhausted(pm):
-    """Should block when PDT trades are exhausted."""
-    for i in range(config.MAX_DAY_TRADES_ROLLING_5_DAYS):
-        tid = pm.trade_logger.log_entry(
-            symbol=f"PDT{i}", entry_price=100, qty=1, side="long", stop=95, target=110,
-        )
-        pm.trade_logger.log_exit(tid, exit_price=105, pnl=5.0, is_day_trade=True)
-
-    assert pm.pdt_trades_remaining() == 0
-    assert pm.can_trade() is False
 
 
 def test_begin_eod_monitoring(pm):

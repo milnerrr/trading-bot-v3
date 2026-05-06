@@ -71,6 +71,7 @@ class OrderExecutor:
         price: float,
         atr: float,
         confluence: int = 0,
+        position_size_pct: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """Submit a bracket (OCO) order with stop loss and take profit.
 
@@ -79,7 +80,8 @@ class OrderExecutor:
             side: 'long' or 'short'.
             price: Current market price for position sizing.
             atr: ATR(14) value for stop/target calculation.
-            confluence: Unused for sizing (passed through for API compatibility).
+            confluence: Passed for logging / API compatibility; sizing uses ``position_size_pct`` or ticker default.
+            position_size_pct: Fraction of ``CAPITAL_USD`` to deploy; ``None`` uses ``get_position_size_pct(symbol)``.
 
         Returns:
             Dict with order details or None on failure.
@@ -99,7 +101,12 @@ class OrderExecutor:
             return None
 
         buying_power = float(account.buying_power)
-        qty = self._calculate_position_size(symbol, price, confluence)
+        if position_size_pct is not None:
+            max_dollar = config.CAPITAL_USD * float(position_size_pct)
+            qty = round(max_dollar / price, 2)
+            qty = max(qty, 0.0)
+        else:
+            qty = self._calculate_position_size(symbol, price, confluence)
         if qty <= 0:
             self._last_order_skip_reason = "Position size 0 (capital/price in config)"
             logger.warning("Position size 0 for %s @ %.2f — skipping", symbol, price)

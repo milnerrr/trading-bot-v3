@@ -39,7 +39,7 @@ class Notifier:
         entry: float,
         stop: float,
         target: float,
-        pdt_remaining: int,
+        entries_remaining_today: int,
     ) -> None:
         """Alert on new position opened."""
         embed = DiscordEmbed(
@@ -49,7 +49,7 @@ class Notifier:
         embed.add_embed_field(name="Entry", value=f"${entry:.2f}", inline=True)
         embed.add_embed_field(name="Stop", value=f"${stop:.2f}", inline=True)
         embed.add_embed_field(name="Target", value=f"${target:.2f}", inline=True)
-        embed.add_embed_field(name="PDT Remaining", value=str(pdt_remaining), inline=True)
+        embed.add_embed_field(name="Slots left today", value=str(entries_remaining_today), inline=True)
         embed.set_footer(text=f"Mode: {config.MODE}")
         embed.set_timestamp()
         self._send(embed)
@@ -134,7 +134,8 @@ class Notifier:
         self,
         mode: str,
         capital_usd: int,
-        pdt_remaining: int,
+        entries_remaining_today: int,
+        max_entries_per_day: int,
     ) -> None:
         """Discord alert when the regular session opens (09:30 ET)."""
         embed = DiscordEmbed(
@@ -144,7 +145,11 @@ class Notifier:
         )
         embed.add_embed_field(name="Mode", value=mode.upper(), inline=True)
         embed.add_embed_field(name="Capital", value=f"${capital_usd:,}", inline=True)
-        embed.add_embed_field(name="PDT remaining", value=str(pdt_remaining), inline=True)
+        embed.add_embed_field(
+            name="Entry slots today",
+            value=f"{entries_remaining_today} / {max_entries_per_day} left",
+            inline=True,
+        )
         embed.set_footer(text=f"Confluence required: {config.SIGNAL_CONFLUENCE} of 5")
         embed.set_timestamp()
         self._send(embed)
@@ -215,21 +220,6 @@ class Notifier:
         self._send(embed)
         logger.warning("Kill switch: %s | day_pnl=%.2f", reason, day_pnl)
 
-    def notify_pdt_limit(self, next_available_date: str) -> None:
-        """Alert when PDT rolling limit is reached."""
-        embed = DiscordEmbed(
-            title="🚫 PDT Limit Reached",
-            description=(
-                f"Rolling 5-day day trade cap ({config.MAX_DAY_TRADES_ROLLING_5_DAYS}) hit. "
-                f"No new day trade entries until oldest trade rolls off."
-            ),
-            color="e74c3c",
-        )
-        embed.add_embed_field(name="Next Available", value=next_available_date, inline=True)
-        embed.set_timestamp()
-        self._send(embed)
-        logger.warning("PDT limit reached — next available: %s", next_available_date)
-
     def notify_eod_summary(
         self,
         trades: int,
@@ -251,7 +241,7 @@ class Notifier:
         embed.add_embed_field(name="Losses", value=str(losses), inline=True)
         embed.add_embed_field(name="Total P&L", value=pnl_str, inline=True)
         embed.add_embed_field(name="Win Rate", value=f"{win_rate:.0%}", inline=True)
-        embed.add_embed_field(name="PDT Used (week)", value=str(pdt_used), inline=True)
+        embed.add_embed_field(name="Day trades opened", value=str(pdt_used), inline=True)
         embed.set_footer(text=f"Capital: ${config.CAPITAL_USD:,} | Mode: {config.MODE}")
         embed.set_timestamp()
         self._send(embed)

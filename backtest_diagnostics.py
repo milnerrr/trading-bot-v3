@@ -24,6 +24,7 @@ REJECT_DAILY_CAP = "daily_trade_cap"
 REJECT_POSITION_OPEN = "position_already_open"
 REJECT_SUPERSEDED = "superseded_by_opposite_side"
 REJECT_TRADE_DIRECTION_DISABLED = "trade_direction_disabled"
+REJECT_RANKER_GATE = "ranker_gate_tier_or_composite_floor"
 
 
 def _fmt_ts(t: Any) -> str:

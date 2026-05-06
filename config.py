@@ -41,8 +41,8 @@ DISCORD_URL   = os.getenv("DISCORD_WEBHOOK_URL")
 HF_TOKEN = (os.getenv("HF_TOKEN") or "").strip() or None
 
 # === INSTRUMENT UNIVERSE ===
-WATCHLIST = ["TSLA", "AMZN", "AAPL", "NVDA"]
-# WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
+# WATCHLIST = ["TSLA", "AMZN", "AAPL", "NVDA"]
+WATCHLIST = ["TSLA", "NVDA", "AMZN", "AMD", "AAPL", "META", "MSFT", "QQQ", "GOOG"]
 
 # === PER-TICKER STRATEGY SETTINGS ===
 # Keys in each ticker config map to:
@@ -246,14 +246,9 @@ def get_position_size_pct(symbol: Optional[str]) -> float:
 CAPITAL_USD               = 1000
 MAX_POSITION_SIZE         = 0.05   # Max 5% of capital per trade
 MAX_DAILY_LOSS_PCT        = 0.03   # Kill switch: halt if day P&L hits -3%
-MAX_TRADES_PER_DAY        = 3      # Cap on entries per session (open trades count)
+MAX_TRADES_PER_DAY        = 10     # Cap on entries per session (open trades count)
 CONSECUTIVE_LOSS_LIMIT   = 3      # Pause 30 mins after 3 losses in a row
 EOD_CLOSE_BUFFER_MIN      = 15     # Close all positions 15 min before market close
-
-# === PDT GUARD (margin account under $25K) ===
-# Hard cap: max 3 day trades in any rolling 5-business-day window
-# Update to 999 when: (a) FINRA PDT reform passes SEC approval, OR (b) equity > $25,000 USD
-MAX_DAY_TRADES_ROLLING_5_DAYS = 999
 
 # === SIGNAL THRESHOLDS ===
 MIN_VOLUME_MULTIPLIER = float(DEFAULT_CONFIG["volume_multiplier"])
@@ -292,9 +287,25 @@ LIVE_VERBOSE_MAX_ROWS_PER_SESSION = int(os.getenv("LIVE_VERBOSE_MAX_ROWS_PER_SES
 TREND_FILTER_ENABLED = True
 TREND_FILTER_EMA     = 50
 
-# Position size by confluence score (fraction of CAPITAL_USD)
-POSITION_SIZE_CONFLUENCE_5 = 0.15
-POSITION_SIZE_CONFLUENCE_4 = 0.08
+# Conviction tiers: fraction of CAPITAL_USD (aligned to full vs near-max confluence)
+POSITION_SIZE_CONFLUENCE_FULL = 0.05   # confidence == total_slots
+POSITION_SIZE_CONFLUENCE_NEAR = 0.03   # confidence == total_slots - 1
+SENTIMENT_SIZE_BONUS_THRESHOLD = 0.75
+SENTIMENT_SIZE_BONUS_PCT = 0.01       # additive when sentiment above threshold
+
+# Ranker composite score (additive terms; optionally weight)
+CONVICTION_SCORE_MIN = float(os.getenv("CONVICTION_SCORE_MIN") or "5.5")
+VOL_RATIO_SCORE_CAP = float(os.getenv("VOL_RATIO_SCORE_CAP") or "3.0")
+REF_ATR_FLOOR = float(os.getenv("REF_ATR_FLOOR") or "0.01")
+SCORE_WEIGHT_CONFLUENCE = float(os.getenv("SCORE_WEIGHT_CONFLUENCE") or "1.0")
+SCORE_WEIGHT_SENTIMENT = float(os.getenv("SCORE_WEIGHT_SENTIMENT") or "1.0")
+SCORE_WEIGHT_ATR_ADJ_R = float(os.getenv("SCORE_WEIGHT_ATR_ADJ_R") or "1.0")
+SCORE_WEIGHT_VOLUME_RATIO = float(os.getenv("SCORE_WEIGHT_VOLUME_RATIO") or "1.0")
+
+# 1-minute opportunity rotation (only into symbols we are flat on)
+ROTATION_EDGE_MULT = float(os.getenv("ROTATION_EDGE_MULT") or "1.30")
+WEAKENING_SCORE_RATIO = float(os.getenv("WEAKENING_SCORE_RATIO") or "0.90")
+ROTATION_COOLDOWN_SEC = float(os.getenv("ROTATION_COOLDOWN_SEC") or "55.0")
 
 # === ATR-BASED EXITS ===
 STOP_LOSS_ATR_MULT   = float(DEFAULT_CONFIG["stop_atr_mult"])
