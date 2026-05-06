@@ -483,35 +483,19 @@ class SentimentAnalyzer:
             logger.error("Claude API call failed: %s", e)
             return float(config.SENTIMENT_NEUTRAL_SCORE)
 
-    def compute_sentiment(
+    def aggregate_sentiment_for_eligible(
         self,
         symbol: str,
-        raw_articles: List[NewsArticle],
-        now: datetime,
+        eligible: List[NewsArticle],
+        *,
+        use_claude: bool = True,
     ) -> float:
-        """Same aggregation as live: rolling ``published_at`` window, URL article cache, mean, Claude if ambiguous.
+        """FinBERT + SQLite cache + mean (+ optional Claude) for a fixed eligible article list.
 
-        Use bar timestamp as ``now`` when replaying a backtest so the relevance window matches live logic.
+        Call after filtering to the rolling publication window (see :func:`articles_eligible_in_window`).
         """
         neu = float(config.SENTIMENT_NEUTRAL_SCORE)
-        if now.tzinfo is None:
-            now_utc = now.replace(tzinfo=timezone.utc)
-        else:
-            now_utc = now.astimezone(timezone.utc)
-
-        eligible = articles_eligible_in_window(
-            raw_articles,
-            now_utc,
-            float(config.SENTIMENT_ROLLING_WINDOW_HOURS),
-        )
         if not eligible:
-            logger.debug(
-                "No eligible news in %.1fh window as of %s for %s — neutral %.2f",
-                config.SENTIMENT_ROLLING_WINDOW_HOURS,
-                now_utc.isoformat(),
-                symbol,
-                neu,
-            )
             return neu
 
         scored_at_ts = time.time()
@@ -554,19 +538,49 @@ class SentimentAnalyzer:
                 merged_scores[j] = sentiment_value
 
         avg_score = sum(merged_scores) / len(merged_scores)
-        logger.debug(
-            "FinBERT aggregate (in-window) for %s as of %s: %.2f",
-            symbol,
-            now_utc.isoformat(),
-            avg_score,
-        )
+        logger.debug("FinBERT aggregate (in-window) for %s: %.2f", symbol, avg_score)
 
-        if 0.4 <= avg_score <= 0.6:
+        if use_claude and 0.4 <= avg_score <= 0.6:
             logger.debug("Aggregate ambiguous (%.2f) — calling Claude", avg_score)
             in_window_headlines = [a.headline for a in eligible]
             avg_score = self._score_claude(in_window_headlines, symbol)
 
         return avg_score
+
+    def compute_sentiment(
+        self,
+        symbol: str,
+        raw_articles: List[NewsArticle],
+        now: datetime,
+        *,
+        use_claude: bool = True,
+    ) -> float:
+        """Same aggregation as live: rolling ``published_at`` window, URL article cache, mean, Claude if ambiguous.
+
+        Use bar timestamp as ``now`` when replaying a backtest so the relevance window matches live logic.
+        """
+        neu = float(config.SENTIMENT_NEUTRAL_SCORE)
+        if now.tzinfo is None:
+            now_utc = now.replace(tzinfo=timezone.utc)
+        else:
+            now_utc = now.astimezone(timezone.utc)
+
+        eligible = articles_eligible_in_window(
+            raw_articles,
+            now_utc,
+            float(config.SENTIMENT_ROLLING_WINDOW_HOURS),
+        )
+        if not eligible:
+            logger.debug(
+                "No eligible news in %.1fh window as of %s for %s — neutral %.2f",
+                config.SENTIMENT_ROLLING_WINDOW_HOURS,
+                now_utc.isoformat(),
+                symbol,
+                neu,
+            )
+            return neu
+
+        return self.aggregate_sentiment_for_eligible(symbol, eligible, use_claude=use_claude)
 
     def get_sentiment(self, symbol: str) -> float:
         """Fetch latest headlines from Alpaca, then aggregate with :meth:`compute_sentiment`."""
@@ -596,7 +610,7 @@ class SentimentAnalyzer:
             )
             return neu
 
-        score = self.compute_sentiment(symbol, raw_articles, now_wall)
+        score = self.compute_sentiment(symbol, raw_articles, now_wall, use_claude=True)
         logger.info("Sentiment for %s: %.2f", symbol, score)
         return score
 

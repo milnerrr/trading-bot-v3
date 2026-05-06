@@ -38,6 +38,7 @@ from sentiment import (
     NewsArticle,
     SentimentAnalyzer,
     _news_articles_from_response,
+    article_cache_key,
     flush_article_sentiment_cache,
     parse_article_published_at,
 )
@@ -369,7 +370,29 @@ class Backtester:
         corpus: List[NewsArticle],
         fallback_score: float,
     ) -> pd.Series:
-        """Per-bar sentiment using the same pipeline as live (rolling window, URL cache, FinBERT, Claude)."""
+        """Per-bar sentiment matching live aggregation, optimized for replay length.
+
+        - Sliding window over corpus sorted by ``published_at`` (avoids scanning all articles each bar).
+        - Reuses the previous bar's score when the in-window article set is unchanged (no FinBERT/Claude redo).
+        - Claude is omitted during backtests unless ``BACKTEST_SENTIMENT_USE_CLAUDE=true`` (huge latency otherwise).
+        """
+        neu = float(config.SENTIMENT_NEUTRAL_SCORE)
+        use_claude_bt = config.BACKTEST_SENTIMENT_USE_CLAUDE
+        if not use_claude_bt:
+            logger.info(
+                "Backtest sentiment: Claude disabled (default). Set BACKTEST_SENTIMENT_USE_CLAUDE=true for live parity."
+            )
+
+        sorted_corpus = [a for a in corpus if a.published_at is not None]
+        sorted_corpus.sort(key=lambda a: a.published_at)  # type: ignore[misc]
+
+        n = len(sorted_corpus)
+        lo = 0
+        hi = 0
+        prev_fp: Optional[tuple[str, ...]] = None
+        prev_score = neu
+        window_td = timedelta(hours=float(config.SENTIMENT_ROLLING_WINDOW_HOURS))
+
         scores: List[float] = []
         for _, row in bars_df.iterrows():
             ts = row["timestamp"]
@@ -380,8 +403,36 @@ class Backtester:
                 else:
                     bar_ts = bar_ts.tz_convert("UTC")
                 now_dt = bar_ts.to_pydatetime()
-                s = float(self.sentiment.compute_sentiment(symbol, corpus, now_dt))
-                scores.append(s)
+
+                window_start = now_dt - window_td
+                while lo < n and sorted_corpus[lo].published_at < window_start:
+                    lo += 1
+                while hi < n and sorted_corpus[hi].published_at <= now_dt:
+                    hi += 1
+                eligible = sorted_corpus[lo:hi]
+
+                if not eligible:
+                    scores.append(neu)
+                    prev_fp = tuple()
+                    prev_score = neu
+                    continue
+
+                fp = tuple(
+                    sorted(
+                        article_cache_key(a.url, a.headline, a.published_at) for a in eligible
+                    )
+                )
+                if fp == prev_fp:
+                    scores.append(prev_score)
+                    continue
+
+                prev_score = float(
+                    self.sentiment.aggregate_sentiment_for_eligible(
+                        symbol, eligible, use_claude=use_claude_bt
+                    )
+                )
+                prev_fp = fp
+                scores.append(prev_score)
             except Exception as e:
                 logger.debug("Sentiment at bar failed for %s: %s — fallback %.2f", symbol, e, fallback_score)
                 scores.append(float(fallback_score))

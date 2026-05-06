@@ -110,7 +110,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
         "signal_confluence": 5,
-        "trade_directions": ["short"],
+        "trade_directions": ["long", "short"],
     },
     "META": {
         "stop_atr_mult": 1.2,
@@ -122,7 +122,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
         "signal_confluence": 5,
-        "trade_directions": ["short"],
+        "trade_directions": ["long", "short"],
     },
     "NVDA": {
         "stop_atr_mult": 2.0,        
@@ -170,7 +170,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
         "signal_confluence": 5,
-        "trade_directions": ["short"],
+        "trade_directions": ["long", "short"],
     },
     "AMD": {
         "stop_atr_mult": 1.2,
@@ -182,7 +182,7 @@ TICKER_CONFIG: Dict[str, Dict[str, Any]] = {
         "volume_multiplier": 1.5,
         "position_size_pct": 0.08,
         "signal_confluence": 5,
-        "trade_directions": ["long"],
+        "trade_directions": ["long", "short"],
     },
 }
 
@@ -281,6 +281,9 @@ ADX_MIN              = float(DEFAULT_CONFIG["adx_min"])
 _BACKTEST_VERBOSE = (os.getenv("BACKTEST_VERBOSE_SIGNALS") or "true").strip().lower()
 BACKTEST_VERBOSE_SIGNALS = _BACKTEST_VERBOSE in ("1", "true", "yes", "on")
 BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER = int(os.getenv("BACKTEST_VERBOSE_MAX_ROWS_PER_TICKER") or "200")
+# Historical sentiment uses FinBERT/cache like live; Claude is off by default (very slow over many bars).
+_BT_CLAUDE = (os.getenv("BACKTEST_SENTIMENT_USE_CLAUDE") or "false").strip().lower()
+BACKTEST_SENTIMENT_USE_CLAUDE = _BT_CLAUDE in ("1", "true", "yes", "on")
 _LIVE_VERBOSE = (os.getenv("LIVE_VERBOSE_SIGNALS") or "false").strip().lower()
 LIVE_VERBOSE_SIGNALS = _LIVE_VERBOSE in ("1", "true", "yes", "on")
 LIVE_VERBOSE_MAX_ROWS_PER_SESSION = int(os.getenv("LIVE_VERBOSE_MAX_ROWS_PER_SESSION") or "500")
