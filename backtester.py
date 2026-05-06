@@ -3,9 +3,7 @@
 import json
 import logging
 import os
-import shelve
-from hashlib import sha1
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -35,10 +33,23 @@ from backtest_diagnostics import (
     _vol_ratio,
 )
 from signal_engine import SignalEngine
-from sentiment import SentimentAnalyzer, _news_articles_from_response
+from sentiment import (
+    NewsArticle,
+    SentimentAnalyzer,
+    _news_articles_from_response,
+    flush_article_sentiment_cache,
+    parse_article_published_at,
+)
 from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
+
+
+def _datetime_utc_aware(dt: datetime) -> datetime:
+    """Normalize to timezone-aware UTC (Alpaca client expects UTC-aware datetimes)."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _backtest_side_decision(
@@ -158,11 +169,6 @@ class Backtester:
         self.sentiment = SentimentAnalyzer()
         self.signal_engine = SignalEngine()
         self.trades: List[BacktestTrade] = []
-        self.sentiment_cache_path = os.path.join(
-            os.path.dirname(__file__),
-            "backtest_logs",
-            "sentiment_cache",
-        )
 
     def _strategy_config_summary(self, symbol: str) -> Dict[str, Any]:
         """Snapshot of confluence / TA-Lib settings used for this backtest symbol."""
@@ -231,98 +237,75 @@ class Backtester:
                 return str(token)
         return None
 
-    def _download_historical_news_sentiment(
+    def _fetch_historical_news_corpus(
         self, symbol: str, start: datetime, end: datetime
-    ) -> pd.DataFrame:
-        """Fetch all historical news in [start, end] and score with FinBERT + Claude fallback."""
-        scored_inputs: List[Tuple[pd.Timestamp, str]] = []
+    ) -> List[NewsArticle]:
+        """Fetch news for [start - rolling_window, end] so early bars have a full relevance window.
+
+        Uses the same article fields as live (headline, url, created_at → published_at).
+        """
+        start_u = _datetime_utc_aware(start)
+        end_u = _datetime_utc_aware(end)
+        fetch_start = start_u - timedelta(hours=float(config.SENTIMENT_ROLLING_WINDOW_HOURS))
+
+        corpus: List[NewsArticle] = []
         page_token: Optional[str] = None
         seen_tokens = set()
-        os.makedirs(os.path.dirname(self.sentiment_cache_path), exist_ok=True)
 
-        with shelve.open(self.sentiment_cache_path) as cache:
-            while True:
-                req_kwargs: Dict[str, Any] = {
-                    "symbols": symbol,
-                    "start": start,
-                    "end": end,
-                    "limit": 50,
-                }
-                if page_token:
-                    req_kwargs["page_token"] = page_token
-                request = NewsRequest(**req_kwargs)
-                news = self.news_client.get_news(request)
-                fetched_articles = _news_articles_from_response(news)
-                if not fetched_articles:
-                    break
+        while True:
+            req_kwargs: Dict[str, Any] = {
+                "symbols": symbol,
+                "start": fetch_start,
+                "end": end_u,
+                "limit": 50,
+            }
+            if page_token:
+                req_kwargs["page_token"] = page_token
+            request = NewsRequest(**req_kwargs)
+            news = self.news_client.get_news(request)
+            fetched_articles = _news_articles_from_response(news)
+            if not fetched_articles:
+                break
 
-                for article in fetched_articles:
-                    headline = str(getattr(article, "headline", "") or "").strip()
-                    created_at = getattr(article, "created_at", None)
-                    if not headline or created_at is None:
-                        continue
-                    ts = pd.to_datetime(created_at, utc=True, errors="coerce")
-                    if pd.isna(ts):
-                        continue
-                    scored_inputs.append((ts, headline))
-
-                page_token = self._extract_next_page_token(news)
-                if not page_token or page_token in seen_tokens:
-                    break
-                seen_tokens.add(page_token)
-
-        if not scored_inputs:
-            return pd.DataFrame(columns=["timestamp", "sentiment_score"])
-
-        # Match live sentiment behavior more closely: score batches of headlines, then
-        # apply Claude fallback only for ambiguous FinBERT results.
-        rows: List[Dict[str, Any]] = []
-        article_df = pd.DataFrame(scored_inputs, columns=["timestamp", "headline"])
-        article_df["news_minute"] = article_df["timestamp"].dt.floor("min")
-
-        with shelve.open(self.sentiment_cache_path) as cache:
-            for news_minute, grp in article_df.groupby("news_minute", sort=True):
-                headlines = [str(h).strip() for h in grp["headline"].tolist() if str(h).strip()]
-                if not headlines:
+            for article in fetched_articles:
+                headline = str(getattr(article, "headline", "") or "").strip()
+                if not headline:
                     continue
-                digest_input = "||".join(sorted(headlines))
-                batch_hash = sha1(digest_input.encode("utf-8")).hexdigest()
-                cache_key = f"{symbol}|{news_minute.isoformat()}|batch|{batch_hash}"
-                if cache_key in cache:
-                    score = float(cache[cache_key])
-                else:
-                    score = float(self.sentiment._score_finbert(headlines, symbol))
-                    if 0.4 <= score <= 0.6:
-                        score = float(self.sentiment._score_claude(headlines, symbol))
-                    cache[cache_key] = score
-                rows.append({"timestamp": news_minute, "sentiment_score": score})
+                url = str(getattr(article, "url", "") or "").strip()
+                pub = parse_article_published_at(article)
+                corpus.append(NewsArticle(headline=headline, url=url, published_at=pub))
 
-        if not rows:
-            return pd.DataFrame(columns=["timestamp", "sentiment_score"])
+            page_token = self._extract_next_page_token(news)
+            if not page_token or page_token in seen_tokens:
+                break
+            seen_tokens.add(page_token)
 
-        news_df = pd.DataFrame(rows)
-        news_df = news_df.sort_values("timestamp")
-        return news_df
+        return corpus
 
-    def _align_news_sentiment_to_bars(
+    def _sentiment_series_for_bars(
         self,
+        symbol: str,
         bars_df: pd.DataFrame,
-        news_df: pd.DataFrame,
+        corpus: List[NewsArticle],
         fallback_score: float,
     ) -> pd.Series:
-        """Align news sentiment to bars using backward as-of merge (no lookahead bias)."""
-        if news_df.empty:
-            return pd.Series([fallback_score] * len(bars_df), index=bars_df.index, dtype=float)
-
-        bars_ts = bars_df[["timestamp"]].copy().sort_values("timestamp")
-        aligned = pd.merge_asof(
-            bars_ts,
-            news_df[["timestamp", "sentiment_score"]].sort_values("timestamp"),
-            on="timestamp",
-            direction="backward",
-            allow_exact_matches=True,
-        )
-        return aligned["sentiment_score"].fillna(fallback_score).astype(float)
+        """Per-bar sentiment using the same pipeline as live (rolling window, URL cache, FinBERT, Claude)."""
+        scores: List[float] = []
+        for _, row in bars_df.iterrows():
+            ts = row["timestamp"]
+            try:
+                bar_ts = pd.Timestamp(ts)
+                if bar_ts.tz is None:
+                    bar_ts = bar_ts.tz_localize("UTC")
+                else:
+                    bar_ts = bar_ts.tz_convert("UTC")
+                now_dt = bar_ts.to_pydatetime()
+                s = float(self.sentiment.compute_sentiment(symbol, corpus, now_dt))
+                scores.append(s)
+            except Exception as e:
+                logger.debug("Sentiment at bar failed for %s: %s — fallback %.2f", symbol, e, fallback_score)
+                scores.append(float(fallback_score))
+        return pd.Series(scores, index=bars_df.index, dtype=float)
 
     @staticmethod
     def _strategy_config_for_symbol(symbol: str) -> Dict[str, Any]:
@@ -399,14 +382,15 @@ class Backtester:
             )
         else:
             try:
-                news_df = self._download_historical_news_sentiment(symbol, start, end)
-                sentiment_by_bar = self._align_news_sentiment_to_bars(
-                    df, news_df, sentiment_score
+                corpus = self._fetch_historical_news_corpus(symbol, start, end)
+                sentiment_by_bar = self._sentiment_series_for_bars(
+                    symbol, df, corpus, sentiment_score
                 )
+                flush_article_sentiment_cache()
                 logger.info(
-                    "Historical news loaded for %s: %d articles across %d bars",
+                    "Historical news for %s: corpus=%d articles, %d bars (live-equivalent sentiment)",
                     symbol,
-                    len(news_df),
+                    len(corpus),
                     len(df),
                 )
             except Exception as e:

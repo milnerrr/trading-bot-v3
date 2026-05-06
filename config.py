@@ -263,6 +263,14 @@ RSI_SHORT_MAX        = int(DEFAULT_CONFIG["rsi_short_max"])
 SENTIMENT_THRESHOLD  = float(DEFAULT_CONFIG["sentiment_threshold"])
 # Neutral score: live ``sentiment.get_sentiment`` uses this when no news; backtest fallback must match.
 SENTIMENT_NEUTRAL_SCORE = 0.5
+
+# Live sentiment: per-article SQLite cache (URL-hash key), rolling window by published_at (see sentiment.py)
+SENTIMENT_ARTICLE_CACHE_TTL_HOURS = float(os.getenv("SENTIMENT_ARTICLE_CACHE_TTL_HOURS") or "48")
+SENTIMENT_ROLLING_WINDOW_HOURS = float(os.getenv("SENTIMENT_ROLLING_WINDOW_HOURS") or "8")
+_repo_dir = os.path.dirname(os.path.abspath(__file__))
+_DEFAULT_SENTIMENT_ARTICLE_CACHE = os.path.join(_repo_dir, "data", "sentiment_article_cache.sqlite")
+SENTIMENT_ARTICLE_CACHE_PATH = (os.getenv("SENTIMENT_ARTICLE_CACHE_PATH") or "").strip() or _DEFAULT_SENTIMENT_ARTICLE_CACHE
+SENTIMENT_CACHE_FLUSH_INTERVAL_SEC = float(os.getenv("SENTIMENT_CACHE_FLUSH_INTERVAL_SEC") or "30")
 SIGNAL_CONFLUENCE    = int(DEFAULT_CONFIG["signal_confluence"])
 USE_TALIB            = bool(DEFAULT_CONFIG["use_talib"])
 TALIB_CONFIRMATION_MODE = str(DEFAULT_CONFIG["talib_confirmation_mode"])

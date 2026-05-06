@@ -10,6 +10,7 @@ Schedule (all times ET):
     16:15  Generate and send daily P&L report to Discord
 """
 
+import atexit
 import logging
 import os
 import signal
@@ -35,7 +36,7 @@ from logger import TradeLogger
 from notifier import Notifier
 from order_executor import OrderExecutor
 from position_manager import PositionManager
-from sentiment import SentimentAnalyzer
+from sentiment import SentimentAnalyzer, flush_article_sentiment_cache
 from signal_engine import SignalEngine
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -160,6 +161,7 @@ position_manager = PositionManager(
 )
 signal_engine = SignalEngine()
 sentiment_analyzer = SentimentAnalyzer()
+atexit.register(flush_article_sentiment_cache)
 
 
 def setup_logging() -> None:
@@ -556,6 +558,10 @@ def main() -> None:
             except Exception:
                 logger.exception("Failed to send shutdown Discord notification")
         scheduler.shutdown(wait=False)
+        try:
+            flush_article_sentiment_cache()
+        except Exception:
+            logger.exception("Failed to flush sentiment article cache")
         # Force close as safety net
         try:
             executor.close_all_positions()
