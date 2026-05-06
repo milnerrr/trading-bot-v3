@@ -216,6 +216,8 @@ def premarket_scan() -> None:
         config.WATCHLIST,
         scan_label="Pre-market (08:00 ET) — today's universe",
     )
+    logger.info("Pre-market: running signal evaluation (force=True)")
+    evaluate_and_trade(force=True)
 
 
 def market_open() -> None:
@@ -241,11 +243,21 @@ def sync_and_check() -> None:
         logger.error("Sync/check error: %s", e)
 
 
-def evaluate_and_trade() -> None:
-    """Every 5min — Calculate indicators, evaluate signals, enter trades."""
+def evaluate_and_trade(force: bool = False) -> None:
+    """Every 5min — Calculate indicators, evaluate signals, enter trades.
+
+    Args:
+        force: When True, skip the Alpaca market-open gate. Used by the
+            08:00 ET pre-market scan, which must run even though Alpaca's
+            clock reports closed before 09:30 ET.
+    """
     ensure_assessment_logging()
     if not config.WATCHLIST:
         logger.warning("config.WATCHLIST is empty — skipping evaluation")
+        return
+
+    if not force and not executor._is_market_open():
+        logger.info("Market closed (Alpaca clock) — skipping signal evaluation")
         return
 
     can = position_manager.can_trade()
