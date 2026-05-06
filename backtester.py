@@ -1,5 +1,6 @@
 """Offline strategy validation — replay historical bars through the signal engine."""
 
+import hashlib
 import json
 import logging
 import os
@@ -50,6 +51,50 @@ def _datetime_utc_aware(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _backtest_news_cache_enabled() -> bool:
+    raw = (os.getenv("BACKTEST_NEWS_CACHE") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _news_corpus_cache_path(symbol: str, fetch_start: datetime, fetch_end: datetime) -> str:
+    """Deterministic path for cached Alpaca news JSON (same symbol + fetch range → same file)."""
+    payload = f"{symbol.upper()}|{fetch_start.isoformat()}|{fetch_end.isoformat()}"
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "backtest_news_corpus")
+    os.makedirs(base, exist_ok=True)
+    return os.path.join(base, f"{symbol.upper()}_{digest}.json")
+
+
+def _serialize_news_corpus(corpus: List[NewsArticle]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for a in corpus:
+        pub = a.published_at.astimezone(timezone.utc).isoformat() if a.published_at else None
+        rows.append({"headline": a.headline, "url": a.url, "published_at": pub})
+    return rows
+
+
+def _deserialize_news_corpus(rows: List[Dict[str, Any]]) -> List[NewsArticle]:
+    out: List[NewsArticle] = []
+    for row in rows:
+        headline = str(row.get("headline") or "").strip()
+        if not headline:
+            continue
+        url = str(row.get("url") or "").strip()
+        pub_raw = row.get("published_at")
+        pub: Optional[datetime] = None
+        if pub_raw:
+            try:
+                s = str(pub_raw).strip().replace("Z", "+00:00")
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                pub = dt.astimezone(timezone.utc)
+            except ValueError:
+                pub = None
+        out.append(NewsArticle(headline=headline, url=url, published_at=pub))
+    return out
 
 
 def _backtest_side_decision(
@@ -243,10 +288,31 @@ class Backtester:
         """Fetch news for [start - rolling_window, end] so early bars have a full relevance window.
 
         Uses the same article fields as live (headline, url, created_at → published_at).
+        When ``BACKTEST_NEWS_CACHE`` is enabled, reads/writes JSON under ``data/backtest_news_corpus/``
+        so repeat backtests skip re-downloading the same range from Alpaca.
         """
         start_u = _datetime_utc_aware(start)
         end_u = _datetime_utc_aware(end)
         fetch_start = start_u - timedelta(hours=float(config.SENTIMENT_ROLLING_WINDOW_HOURS))
+
+        cache_path: Optional[str] = None
+        if _backtest_news_cache_enabled():
+            cache_path = _news_corpus_cache_path(symbol, fetch_start, end_u)
+            if os.path.isfile(cache_path):
+                try:
+                    with open(cache_path, encoding="utf-8") as f:
+                        rows = json.load(f)
+                    if isinstance(rows, list):
+                        loaded = _deserialize_news_corpus(rows)
+                        logger.info(
+                            "Loaded %d cached news articles for %s from %s",
+                            len(loaded),
+                            symbol,
+                            os.path.basename(cache_path),
+                        )
+                        return loaded
+                except (json.JSONDecodeError, OSError, TypeError, ValueError) as e:
+                    logger.warning("Invalid news corpus cache %s (%s) — refetching", cache_path, e)
 
         corpus: List[NewsArticle] = []
         page_token: Optional[str] = None
@@ -279,6 +345,20 @@ class Backtester:
             if not page_token or page_token in seen_tokens:
                 break
             seen_tokens.add(page_token)
+
+        if _backtest_news_cache_enabled() and corpus:
+            path = cache_path or _news_corpus_cache_path(symbol, fetch_start, end_u)
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(_serialize_news_corpus(corpus), f, indent=0)
+                logger.info(
+                    "Wrote %d news articles for %s to cache %s",
+                    len(corpus),
+                    symbol,
+                    os.path.basename(path),
+                )
+            except OSError as e:
+                logger.warning("Could not write news corpus cache %s: %s", path, e)
 
         return corpus
 
