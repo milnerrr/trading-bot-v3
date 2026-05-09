@@ -378,7 +378,11 @@ class TradingSystem:
 
         symbol = config.WATCHLIST[0] if config.WATCHLIST else "SPY"
         end = datetime.now(timezone.utc)
-        start = end - timedelta(days=1200)
+        required_clean_rows = int(config.HMM.min_model_train_bars)
+        feature_warmup_rows = int(config.HMM.feature_zscore_window)
+        target_trading_rows = required_clean_rows + feature_warmup_rows + 20
+        lookback_days = max(1300, int(target_trading_rows / 0.60))
+        start = end - timedelta(days=lookback_days)
         from alpaca.data.timeframe import TimeFrame
 
         bars = self.market_data.get_historical_bars(symbol=symbol, timeframe=TimeFrame.Day, start=start, end=end)

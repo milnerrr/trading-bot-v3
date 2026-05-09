@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import pandas as pd
+from alpaca.data.enums import DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.live import StockDataStream
 from alpaca.data.requests import StockBarsRequest, StockLatestBarRequest, StockLatestQuoteRequest, StockSnapshotRequest
@@ -28,11 +29,15 @@ class MarketDataClient:
             api_key=config.ALPACA_DATA_KEY,
             secret_key=config.ALPACA_DATA_SECRET,
         )
-        self.stream = StockDataStream(
-            api_key=config.ALPACA_DATA_KEY,
-            secret_key=config.ALPACA_DATA_SECRET,
-            feed=config.ALPACA_DATA_FEED,
-        )
+        stream_feed = config.ALPACA_DATA_FEED if config.ALPACA_DATA_FEED is not None else DataFeed.IEX
+        try:
+            self.stream = StockDataStream(
+                api_key=config.ALPACA_DATA_KEY,
+                secret_key=config.ALPACA_DATA_SECRET,
+                feed=stream_feed,
+            )
+        except Exception as exc:
+            raise
         self._stream_thread: Optional[threading.Thread] = None
         self._latest_bars: Dict[str, Any] = {}
         self._latest_quotes: Dict[str, Any] = {}

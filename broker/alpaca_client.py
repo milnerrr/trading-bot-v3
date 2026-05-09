@@ -14,7 +14,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-PAPER_URL = "https://paper-api.alpaca.markets/v2"
+PAPER_URL = "https://paper-api.alpaca.markets"
 LIVE_URL = "https://api.alpaca.markets"
 
 
