@@ -15,3 +15,5 @@ apscheduler
 pytz
 discord-webhook
 pytest
+requests
+streamlit

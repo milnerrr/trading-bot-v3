@@ -217,6 +217,39 @@ class Notifier:
         self._send(embed)
         logger.warning("Kill switch: %s | day_pnl=%.2f", reason, day_pnl)
 
+    def notify_circuit_breaker(
+        self,
+        breaker_type: str,
+        drawdown: float,
+        equity: float,
+        positions_closed: int,
+        hmm_regime: str,
+        action: str,
+    ) -> None:
+        """Alert on risk circuit breaker trigger events."""
+        color = "f39c12" if action == "reduce_size" else "e74c3c"
+        emoji = "⚠️" if action == "reduce_size" else "🛑"
+        embed = DiscordEmbed(
+            title=f"{emoji} Circuit Breaker — {breaker_type}",
+            description=f"Action: **{action}**",
+            color=color,
+        )
+        embed.add_embed_field(name="Drawdown", value=f"{drawdown:.2%}", inline=True)
+        embed.add_embed_field(name="Equity", value=f"${equity:,.2f}", inline=True)
+        embed.add_embed_field(name="Positions closed", value=str(positions_closed), inline=True)
+        embed.add_embed_field(name="HMM regime", value=hmm_regime or "unknown", inline=True)
+        embed.set_timestamp()
+        self._send(embed)
+        logger.warning(
+            "Circuit breaker notified: %s dd=%.4f equity=%.2f closed=%d regime=%s action=%s",
+            breaker_type,
+            drawdown,
+            equity,
+            positions_closed,
+            hmm_regime,
+            action,
+        )
+
     def notify_eod_summary(
         self,
         trades: int,

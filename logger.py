@@ -3,7 +3,7 @@
 import logging
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -146,6 +146,22 @@ class TradeLogger:
                 return float(row["total_pnl"])
         except sqlite3.Error as e:
             logger.error("Failed to get daily P&L: %s", e)
+            return 0.0
+
+    def get_weekly_pnl(self) -> float:
+        """Sum P&L for closed trades in the current UTC week (Monday start)."""
+        now = datetime.utcnow()
+        monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """SELECT pnl FROM trades
+                       WHERE status = 'closed' AND pnl IS NOT NULL AND exit_time >= ?""",
+                    (monday.isoformat(),),
+                ).fetchall()
+                return float(sum(float(r["pnl"]) for r in rows))
+        except sqlite3.Error as e:
+            logger.error("Failed to get weekly P&L: %s", e)
             return 0.0
 
     def get_consecutive_losses(self) -> int:

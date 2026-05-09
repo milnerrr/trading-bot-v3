@@ -34,7 +34,7 @@ ALPACA_SECRET = os.getenv("ALPACA_PAPER_SECRET") if MODE == "paper" else os.gete
 ALPACA_DATA_KEY = (os.getenv("ALPACA_DATA_KEY") or "").strip() or ALPACA_KEY
 ALPACA_DATA_SECRET = (os.getenv("ALPACA_DATA_SECRET") or "").strip() or ALPACA_SECRET
 
-BASE_URL = "https://paper-api.alpaca.markets" if MODE == "paper" else "https://api.alpaca.markets"
+BASE_URL = "https://paper-api.alpaca.markets/v2" if MODE == "paper" else "https://api.alpaca.markets"
 
 DISCORD_URL = os.getenv("DISCORD_WEBHOOK_URL")
 
@@ -119,9 +119,20 @@ class RiskConfig:
     max_risk_per_trade: float = 0.01
     max_exposure: float = 0.80
     max_leverage: float = 1.25
+    default_leverage: float = 1.0
     max_single_position: float = 0.15
+    max_sector_exposure: float = 0.30
     max_concurrent: int = 5
     max_daily_trades: int = 20
+    min_cash_buffer: float = 0.20
+    min_position_usd: float = 20.0
+    max_bid_ask_spread_pct: float = 0.005
+    duplicate_signal_window_seconds: int = 60
+    correlation_reduce: float = 0.70
+    correlation_reject: float = 0.85
+    correlation_size_reduction_mult: float = 0.50
+    overnight_gap_risk_mult: float = 3.0
+    overnight_gap_risk_cap: float = 0.02
     daily_dd_reduce: float = 0.02
     daily_dd_halt: float = 0.03
     weekly_dd_reduce: float = 0.05
