@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import streamlit as st
 
-from monitoring.dashboard import read_dashboard_state
+try:
+    from monitoring.dashboard import read_dashboard_state
+except ModuleNotFoundError:
+    # Supports running from inside the monitoring directory.
+    from dashboard import read_dashboard_state
 
-STATE_PATH = "data/monitoring/dashboard_state.json"
+ROOT_DIR = Path(__file__).resolve().parents[1]
+STATE_PATH = str(ROOT_DIR / "data" / "monitoring" / "dashboard_state.json")
 
 
 def main() -> None:
