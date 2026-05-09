@@ -68,7 +68,8 @@ class MarketDataClient:
         tf = str(timeframe)
         if tf not in {"1Min", "1Day"}:
             logger.warning("StockDataStream supports minute/daily handlers by method; using minute bars for timeframe=%s", tf)
-        self.stream.subscribe_bars(_on_bar, *list(symbols))
+        symbol_list = list(symbols)
+        self.stream.subscribe_bars(_on_bar, *symbol_list)
         self._ensure_stream_running()
 
     def subscribe_quotes(self, symbols: Iterable[str], callback: Callable[[Any], None]) -> None:
@@ -76,7 +77,8 @@ class MarketDataClient:
             self._latest_quotes[str(q.symbol)] = q
             callback(q)
 
-        self.stream.subscribe_quotes(_on_quote, *list(symbols))
+        symbol_list = list(symbols)
+        self.stream.subscribe_quotes(_on_quote, *symbol_list)
         self._ensure_stream_running()
 
     def get_latest_bar(self, symbol: str) -> Any:

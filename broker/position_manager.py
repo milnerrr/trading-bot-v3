@@ -81,7 +81,6 @@ class BrokerPositionManager:
             api_key=self.alpaca.api_key,
             secret_key=self.alpaca.api_secret,
             paper=self.alpaca.paper_trading,
-            url_override=self.alpaca.base_url.replace("/v2", ""),
         )
         self._stream.subscribe_trade_updates(self._on_trade_update)
         self._ws_thread = threading.Thread(target=self._run_stream, daemon=True, name="alpaca-trade-stream")

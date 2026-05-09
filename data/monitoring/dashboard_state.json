@@ -17,8 +17,8 @@
   "peak_dd_limit": 0.1,
   "data_ok": true,
   "api_ok": true,
-  "api_latency_ms": 229.22487498726696,
-  "hmm_last_trained": "2026-05-09 08:34 UTC",
+  "api_latency_ms": 294.68679206911474,
+  "hmm_last_trained": "loaded",
   "mode": "PAPER",
-  "updated_at": "2026-05-09T08:35:00.942051"
+  "updated_at": "2026-05-09T08:41:02.480972"
 }
