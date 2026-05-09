@@ -43,7 +43,6 @@ from data.feature_engineering import build_hmm_feature_matrix, dropna_features_a
 from hmm_engine import RegimeInfo, RegimeState, VolatilityHmmEngine
 from stock_bars import get_stock_bars_sip_safe
 
-
 @dataclass
 class BacktestRunResult:
     symbol: str

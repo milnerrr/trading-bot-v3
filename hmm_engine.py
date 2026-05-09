@@ -179,12 +179,27 @@ class VolatilityHmmEngine:
                     init_params="stmc",
                     params="stmc",
                 )
-                hmm.fit(X)
+                hmmlearn_base_logger = logging.getLogger("hmmlearn.base")
+                prev_hmmlearn_level = hmmlearn_base_logger.level
+                try:
+                    hmmlearn_base_logger.setLevel(logging.ERROR)
+                    hmm.fit(X)
+                finally:
+                    hmmlearn_base_logger.setLevel(prev_hmmlearn_level)
                 ll = hmm.score(X)
                 bic_val = bic_gaussian_hmm_full(n_comp, self.n_features_, ll, len(X))
                 converged = bool(getattr(hmm.monitor_, "converged", True))
                 n_iter = int(getattr(hmm.monitor_, "iter", 0))
                 bics_this_n.append(bic_val)
+                if not converged:
+                    logger.warning(
+                        "HMM candidate non-converged n_components=%d init=%d iters=%d log_lik=%.4f bic=%.4f",
+                        n_comp,
+                        init_i,
+                        n_iter,
+                        ll,
+                        bic_val,
+                    )
 
                 logger.info(
                     "HMM train cand n_components=%d init=%d log_lik=%.4f bic=%.4f converged=%s iters=%d",
