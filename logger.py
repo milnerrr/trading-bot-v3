@@ -1,12 +1,10 @@
-"""SQLite trade journal — logs every trade with full signal + sentiment + PDT metadata."""
+"""SQLite trade journal — logs entries, exits, and P&L (optional same-day flag per row)."""
 
 import logging
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional
-
-import config
 
 logger = logging.getLogger(__name__)
 
@@ -134,23 +132,6 @@ class TradeLogger:
             logger.error("Failed to get trades today: %s", e)
             return []
 
-    def get_day_trades_rolling_5_days(self) -> List[Dict[str, Any]]:
-        """Return day trades from the last 5 calendar days (covers 5 business days)."""
-        cutoff = (datetime.utcnow() - timedelta(days=7)).isoformat()
-        try:
-            with self._connect() as conn:
-                rows = conn.execute(
-                    """SELECT * FROM trades
-                       WHERE is_day_trade = 1
-                         AND entry_time >= ?
-                       ORDER BY entry_time DESC""",
-                    (cutoff,),
-                ).fetchall()
-                return [dict(r) for r in rows]
-        except sqlite3.Error as e:
-            logger.error("Failed to get rolling day trades: %s", e)
-            return []
-
     def get_daily_pnl(self) -> float:
         """Sum P&L of all closed trades today."""
         today = datetime.utcnow().strftime("%Y-%m-%d")
@@ -226,8 +207,15 @@ class TradeLogger:
                     "losses": len(losses),
                     "total_pnl": total_pnl,
                     "win_rate": win_rate,
-                    "pdt_used": day_trades["cnt"],
+                    "day_trades_opened": day_trades["cnt"],
                 }
         except sqlite3.Error as e:
             logger.error("Failed to get trades summary: %s", e)
-            return {"trades": 0, "wins": 0, "losses": 0, "total_pnl": 0.0, "win_rate": 0.0, "pdt_used": 0}
+            return {
+                "trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "total_pnl": 0.0,
+                "win_rate": 0.0,
+                "day_trades_opened": 0,
+            }

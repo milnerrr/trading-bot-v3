@@ -1,14 +1,14 @@
 # Trading Bot v3
 
-AI-driven intraday US equities trading bot — Phase 1.
+Market-regime–oriented US equities scaffold (HMM + allocation wiring in progress). Legacy signal/sentiment/ranking code lives under [`archive/legacy_pre_regime/`](archive/legacy_pre_regime/).
 
 ## Stack
-- **Broker**: Alpaca Markets API (paper → live)
-- **Signals**: VWAP · EMA Cross · RSI · Volume · FinBERT/Claude sentiment (4 of 5 required)
-- **Risk**: PDT-compliant (≤3 day trades / rolling 5-day window), 3% daily loss kill switch, EOD flat close
+- **Broker**: Alpaca Markets API (paper → live) via `alpaca-py`
+- **Strategy**: Market regime (HMM parameters and risk rails in `config.py`; live inference not yet wired)
+- **Risk**: Daily loss halt (see `config.RISK.daily_dd_halt`), max entries per day, consecutive-loss cooldown, EOD flat close
 - **Alerts**: Discord webhook
 - **Logging**: SQLite trade journal
-- **Capital**: ~$3,200 USD starting (margin account)
+- **Runtime**: APScheduler (ET cron + intervals)
 
 ## Setup
 
@@ -26,15 +26,11 @@ pip install -r requirements.txt
 
 # 4. Configure environment
 cp .env.example .env
-# Edit .env with your Alpaca, Claude, and Discord credentials
+# Edit .env with your Alpaca and Discord credentials
 
 # 5. Run in paper mode
 python main.py
 ```
 
-## PDT Rule
-The bot is hard-capped at **3 day trades per rolling 5-business-day window** to comply with FINRA's PDT rule (margin account under $25K). Update `MAX_DAY_TRADES_ROLLING_5_DAYS = 999` in `config.py` once account exceeds $25K USD or FINRA reform passes.
-
-## Project Brief
-See `trading-bot-brief-claude-updated.md` for full spec. Hand it to Claude Code at session start:
-> *"Read `trading-bot-brief-claude-updated.md` fully before we start. This is the full project context."*
+## Project brief
+See `trading-bot-brief-claude-updated.md` for historical context; confirm `config.py` for current parameters.

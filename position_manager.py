@@ -212,10 +212,13 @@ class PositionManager:
         # Consecutive losses -> 30min cooldown
         if self._check_consecutive_losses():
             if not self._is_in_cooldown():
-                self._cooldown_until = datetime.utcnow() + timedelta(minutes=30)
+                self._cooldown_until = datetime.utcnow() + timedelta(
+                    minutes=int(config.RISK.consecutive_loss_cooldown_minutes)
+                )
                 day_pnl = self.get_day_pnl()
                 self.notifier.notify_kill_switch(
-                    f"{config.CONSECUTIVE_LOSS_LIMIT} consecutive losses — 30min cooldown",
+                    f"{config.CONSECUTIVE_LOSS_LIMIT} consecutive losses — "
+                    f"{config.RISK.consecutive_loss_cooldown_minutes}min cooldown",
                     day_pnl,
                 )
             return False
@@ -266,7 +269,7 @@ class PositionManager:
             losses=summary["losses"],
             total_pnl=summary["total_pnl"],
             win_rate=summary["win_rate"],
-            pdt_used=summary["pdt_used"],
+            day_trades_opened=summary["day_trades_opened"],
         )
         logger.info("EOD report sent: %s", summary)
 

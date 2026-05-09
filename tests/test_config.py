@@ -1,70 +1,99 @@
-"""Tests for config.py — verify config values load correctly."""
+"""Tests for config.py — regime scaffold sections and env-backed Alpaca settings."""
 
 import config
 
 
-def test_mode_default():
-    """MODE should default to 'paper'."""
+def test_mode_is_paper_or_live():
     assert config.MODE in ("paper", "live")
 
 
-def test_watchlist_not_empty():
-    """Watchlist must contain symbols."""
-    assert len(config.WATCHLIST) > 0
-    assert all(isinstance(s, str) for s in config.WATCHLIST)
+def test_broker_symbols_non_empty():
+    assert len(config.BROKER.symbols) > 0
+    assert all(isinstance(s, str) for s in config.BROKER.symbols)
+
+
+def test_watchlist_matches_broker():
+    assert config.WATCHLIST == config.BROKER.symbols
+
+
+def test_broker_timeframe():
+    assert config.BROKER.timeframe == "1Day"
 
 
 def test_capital_positive():
     assert config.CAPITAL_USD > 0
+    assert config.BACKTEST.initial_capital > 0
 
 
-def test_max_position_size_range():
-    assert 0 < config.MAX_POSITION_SIZE <= 1.0
+def test_hmm_n_candidates():
+    assert len(config.HMM.n_candidates) >= 1
+    assert all(isinstance(n, int) for n in config.HMM.n_candidates)
 
 
-def test_confluence_position_sizes():
-    assert 0 < config.POSITION_SIZE_CONFLUENCE_NEAR <= 1.0
-    assert 0 < config.POSITION_SIZE_CONFLUENCE_FULL <= 1.0
+def test_hmm_min_training_window():
+    """~2 years daily for HMM fitting."""
+    assert config.HMM.min_model_train_bars >= 504
 
 
-def test_max_trades_per_day():
-    assert config.MAX_TRADES_PER_DAY >= 1
+def test_hmm_zscore_window():
+    assert config.HMM.feature_zscore_window >= 50
 
 
-def test_trend_filter_ema():
-    assert config.TREND_FILTER_EMA >= 1
+def test_strategy_allocations_in_unit_interval():
+    s = config.STRATEGY
+    for name in (
+        "low_vol_allocation",
+        "mid_vol_allocation_trend",
+        "mid_vol_allocation_no_trend",
+        "high_vol_allocation",
+        "uncertainty_size_mult",
+    ):
+        v = getattr(s, name)
+        assert 0 < v <= 1.0
+    assert s.low_vol_leverage >= 1.0
+    assert 0 < s.rebalance_threshold <= 1.0
 
 
-def test_max_daily_loss_pct():
-    assert 0 < config.MAX_DAILY_LOSS_PCT <= 1.0
+def test_risk_bounds():
+    r = config.RISK
+    assert 0 < r.max_risk_per_trade <= 1.0
+    assert 0 < r.max_exposure <= 1.0
+    assert r.max_leverage >= 1.0
+    assert 0 < r.max_single_position <= 1.0
+    assert r.max_concurrent >= 1
+    assert r.max_daily_trades >= 1
+    assert 0 < r.daily_dd_reduce <= r.daily_dd_halt <= 1.0
+    assert 0 < r.weekly_dd_reduce <= r.weekly_dd_halt <= 1.0
+    assert 0 < r.max_dd_from_peak <= 1.0
+    assert r.consecutive_loss_limit >= 1
 
 
-def test_signal_confluence():
-    assert 1 <= config.SIGNAL_CONFLUENCE <= 6
+def test_backtest_windows():
+    b = config.BACKTEST
+    assert b.slippage_pct >= 0
+    assert b.train_window >= 1
+    assert b.test_window >= 1
+    assert b.step_size >= 1
+    assert b.risk_free_rate >= 0
 
 
-def test_atr_exit_multipliers():
-    assert config.STOP_LOSS_ATR_MULT > 0
-    assert config.TAKE_PROFIT_ATR_MULT > 0
-
-
-def test_rsi_thresholds():
-    assert 0 < config.RSI_LONG_MIN < 100
-    assert 0 < config.RSI_SHORT_MAX < 100
-    assert config.RSI_SHORT_MAX < config.RSI_LONG_MIN
+def test_monitoring_positive():
+    m = config.MONITORING
+    assert m.dashboard_refresh_seconds >= 1
+    assert m.alert_rate_limit_minutes >= 1
+    assert m.regime_eval_interval_minutes >= 1
 
 
 def test_eod_buffer():
     assert config.EOD_CLOSE_BUFFER_MIN > 0
 
 
-def test_consecutive_loss_limit():
-    assert config.CONSECUTIVE_LOSS_LIMIT >= 1
+def test_execution_atr_positive():
+    assert config.EXECUTION.default_stop_atr_mult > 0
+    assert config.EXECUTION.default_take_profit_atr_mult > 0
 
 
-def test_min_volume_multiplier():
-    assert config.MIN_VOLUME_MULTIPLIER > 0
-
-
-def test_sentiment_threshold():
-    assert 0 < config.SENTIMENT_THRESHOLD < 1.0
+def test_position_size_helpers():
+    pct = config.get_position_size_pct("AAPL")
+    assert 0 < pct <= 1.0
+    assert config.get_stop_atr_mult("AAPL") == config.EXECUTION.default_stop_atr_mult

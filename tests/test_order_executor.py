@@ -1,8 +1,9 @@
-"""Tests for order_executor.py — position sizing and bracket order construction."""
+"""Tests for order_executor.py — position sizing and entry + OCO exit flow."""
 
 from unittest.mock import MagicMock, patch
 
 import pytest
+from alpaca.trading.enums import OrderClass, OrderStatus, OrderType
 
 import config
 from order_executor import OrderExecutor
@@ -18,9 +19,7 @@ def executor():
 
 
 def _expected_qty(symbol: str, price: float) -> float:
-    return round(
-        config.CAPITAL_USD * config.get_position_size_pct(symbol) / price, 2
-    )
+    return round(config.CAPITAL_USD * config.get_position_size_pct(symbol) / price, 2)
 
 
 def test_calculate_position_size_confluence_5(executor):
@@ -44,10 +43,10 @@ def test_calculate_position_size_fallback(executor):
 
 
 def test_calculate_position_size_expensive_stock(executor):
-    """When allocation/price rounds to no tradable size, qty is 0."""
-    # QQQ ~8% of $1k => $80 notional; need round(80/price,2)==0 → e.g. price 20_000
+    """Very high price vs model capital may still yield a small fractional qty."""
     price = 20_000.0
-    assert executor._calculate_position_size("QQQ", price, 5) == 0.0
+    expected = round(config.CAPITAL_USD * config.get_position_size_pct("QQQ") / price, 2)
+    assert executor._calculate_position_size("QQQ", price, 5) == expected
 
 
 def test_calculate_position_size_cheap_stock(executor):
@@ -75,12 +74,22 @@ def test_submit_bracket_position_size_pct_override(executor):
     mock_clock.is_open = True
     executor.client.get_clock.return_value = mock_clock
     mock_account = MagicMock()
-    mock_account.buying_power = "10000"
+    mock_account.buying_power = "200000"
     executor.client.get_account.return_value = mock_account
-    mock_order = MagicMock()
-    mock_order.id = "ovr-id"
-    mock_order.status = "accepted"
-    executor.client.submit_order.return_value = mock_order
+
+    entry = MagicMock()
+    entry.id = "entry-ovr"
+    oco = MagicMock()
+    oco.id = "oco-ovr"
+    oco.status = "accepted"
+    executor.client.submit_order.side_effect = [entry, oco]
+
+    filled_state = MagicMock()
+    filled_state.status = OrderStatus.FILLED
+    expect_qty = round(config.CAPITAL_USD * 0.03 / 10.0, 2)
+    filled_state.filled_qty = str(expect_qty)
+    filled_state.filled_avg_price = "10.0"
+    executor.client.get_order_by_id.return_value = filled_state
 
     executor.submit_bracket_order(
         symbol="AMZN",
@@ -90,81 +99,84 @@ def test_submit_bracket_position_size_pct_override(executor):
         confluence=6,
         position_size_pct=0.03,
     )
-    submitted = executor.client.submit_order.call_args[0][0]
-    expect_qty = round(config.CAPITAL_USD * 0.03 / 10.0, 2)
-    assert submitted.qty == expect_qty
+    entry_req = executor.client.submit_order.call_args_list[0][0][0]
+    assert entry_req.qty == expect_qty
+    assert entry_req.type == OrderType.MARKET
 
 
-def test_submit_bracket_order_long(executor):
-    """Long bracket order should have correct stop/target."""
-    # Mock market open
+def test_submit_bracket_order_long_market_then_oco(executor):
     mock_clock = MagicMock()
     mock_clock.is_open = True
     executor.client.get_clock.return_value = mock_clock
 
-    # Mock account
     mock_account = MagicMock()
-    mock_account.buying_power = "10000"
+    # Must exceed model position notional (CAPITAL_USD * max_single_position)
+    mock_account.buying_power = "200000"
     executor.client.get_account.return_value = mock_account
 
-    # Mock order submission
-    mock_order = MagicMock()
-    mock_order.id = "test-order-123"
-    mock_order.status = "accepted"
-    executor.client.submit_order.return_value = mock_order
+    mock_entry = MagicMock()
+    mock_entry.id = "entry-123"
+    mock_oco = MagicMock()
+    mock_oco.id = "oco-789"
+    mock_oco.status = "accepted"
+    executor.client.submit_order.side_effect = [mock_entry, mock_oco]
 
-    # price=$10 -> round(0.08 * 1000 / 10, 2) = 8 shares (fractional-capable request)
+    eq = _expected_qty("AMZN", 10.0)
+    filled_state = MagicMock()
+    filled_state.status = OrderStatus.FILLED
+    filled_state.filled_qty = str(eq)
+    filled_state.filled_avg_price = "10.0"
+    executor.client.get_order_by_id.return_value = filled_state
+
     result = executor.submit_bracket_order(
         symbol="AMZN", side="long", price=10.0, atr=0.50, confluence=4,
     )
 
     assert result is not None
-    submitted = executor.client.submit_order.call_args[0][0]
-    assert submitted.qty == _expected_qty("AMZN", 10.0)
+    entry_req = executor.client.submit_order.call_args_list[0][0][0]
+    oco_req = executor.client.submit_order.call_args_list[1][0][0]
+
+    assert entry_req.qty == eq
+    assert getattr(entry_req, "order_class", OrderClass.SIMPLE) in (None, OrderClass.SIMPLE)
+    assert entry_req.type == OrderType.MARKET
+
     assert result["symbol"] == "AMZN"
     assert result["side"] == "long"
-    assert result["stop"] == round(10.0 - 0.50 * config.get_stop_atr_mult("AMZN"), 2)
-    assert result["target"] == round(10.0 + 0.50 * config.get_target_atr_mult("AMZN"), 2)
-    assert result["order_id"] == "test-order-123"
+    assert result["stop"] == round(
+        10.0 - 0.50 * config.get_stop_atr_mult("AMZN"), 2,
+    )
+    assert result["target"] == round(
+        10.0 + 0.50 * config.get_target_atr_mult("AMZN"), 2,
+    )
+    assert result["order_id"] == "entry-123"
+    assert result["oco_order_id"] == "oco-789"
+
+    assert oco_req.order_class == OrderClass.OCO
+    assert float(oco_req.qty) == eq
 
 
-def test_submit_bracket_order_short(executor):
-    """Short bracket order should invert stop/target."""
+def test_submit_bracket_order_short_disabled(executor):
     mock_clock = MagicMock()
     mock_clock.is_open = True
     executor.client.get_clock.return_value = mock_clock
-
-    mock_account = MagicMock()
-    mock_account.buying_power = "10000"
-    executor.client.get_account.return_value = mock_account
-
-    mock_order = MagicMock()
-    mock_order.id = "test-order-456"
-    mock_order.status = "accepted"
-    executor.client.submit_order.return_value = mock_order
 
     result = executor.submit_bracket_order(
         symbol="TSLA", side="short", price=15.0, atr=1.0, confluence=4,
     )
-
-    assert result is not None
-    assert result["side"] == "short"
-    # For short: stop is ABOVE entry, target is BELOW entry
-    assert result["stop"] == round(15.0 + 1.0 * config.get_stop_atr_mult("TSLA"), 2)
-    assert result["target"] == round(15.0 - 1.0 * config.get_target_atr_mult("TSLA"), 2)
+    assert result is None
+    assert executor.last_order_skip_reason == "Shorting disabled — long-only mode"
+    executor.client.submit_order.assert_not_called()
 
 
 def test_submit_bracket_order_insufficient_buying_power(executor):
-    """Should return None when buying power is insufficient."""
     mock_clock = MagicMock()
     mock_clock.is_open = True
     executor.client.get_clock.return_value = mock_clock
 
     mock_account = MagicMock()
-    mock_account.buying_power = "1"  # Very low
+    mock_account.buying_power = "1"
     executor.client.get_account.return_value = mock_account
 
-    # Price must allow qty>0 (e.g. $10 -> 16 shares) so we hit buying power, not position 0
     result = executor.submit_bracket_order(
         symbol="TSLA", side="long", price=10.0, atr=0.5, confluence=4,
     )
@@ -173,25 +185,21 @@ def test_submit_bracket_order_insufficient_buying_power(executor):
 
 
 def test_cancel_all_orders(executor):
-    """cancel_all_orders should call the API."""
     executor.client.cancel_orders.return_value = None
     assert executor.cancel_all_orders() is True
 
 
 def test_close_all_positions(executor):
-    """close_all_positions should call the API."""
     executor.client.close_all_positions.return_value = None
     assert executor.close_all_positions() is True
 
 
 def test_close_position(executor):
-    """close_position should call the API for a specific symbol."""
     executor.client.close_position.return_value = None
     assert executor.close_position("TSLA") is True
 
 
 def test_get_positions(executor):
-    """get_positions should return API positions."""
     mock_pos = MagicMock()
     mock_pos.symbol = "TSLA"
     executor.client.get_all_positions.return_value = [mock_pos]

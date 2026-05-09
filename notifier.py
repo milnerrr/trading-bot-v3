@@ -70,7 +70,7 @@ class Notifier:
         rsi: Optional[float] = None,
         confluence_total_slots: Optional[int] = None,
     ) -> None:
-        """Alert on each symbol assessment and whether a trade was taken."""
+        """Legacy assessment hook (optional; regime logic may use structured logs instead)."""
         normalized_decision = decision.lower()
         decision_color = "2ecc71" if normalized_decision == "buy" else "f1c40f"
         decision_emoji = "🟢" if normalized_decision == "buy" else "🟡"
@@ -80,7 +80,7 @@ class Notifier:
         )
         embed.add_embed_field(name="Decision", value=normalized_decision.upper(), inline=True)
         embed.add_embed_field(name="Direction", value=(direction or "none").upper(), inline=True)
-        slots = confluence_total_slots if confluence_total_slots is not None else config.get_confluence_max_slots(symbol)
+        slots = confluence_total_slots if confluence_total_slots is not None else confluence_required
         embed.add_embed_field(name="Confluence", value=f"{confidence}/{confluence_required}", inline=True)
         embed.add_embed_field(name="Long Signals", value=f"{long_count}/{slots}", inline=True)
         embed.add_embed_field(name="Short Signals", value=f"{short_count}/{slots}", inline=True)
@@ -105,24 +105,21 @@ class Notifier:
         *,
         scan_label: str = "Pre-market scan",
     ) -> None:
-        """Discord alert listing symbols evaluated on each 5-minute cycle (typically full watchlist)."""
+        """Discord alert listing symbols in the configured universe."""
         embed = DiscordEmbed(
             title=f"📋 {scan_label}",
             description=(
-                "Each symbol below is assessed every 5 minutes for confluence and trade eligibility "
-                "(subject to risk gates, positions already held, etc.)."
+                "Configured tradable universe (market-regime strategy). "
+                "Regime evaluation cadence is set in config.MONITORING.regime_eval_interval_minutes."
             ),
             color="3498db",
         )
-        eval_str = ", ".join(active) if active else "*Empty — check config.WATCHLIST.*"
-        watch_str = ", ".join(watchlist) if watchlist else "(empty watchlist)"
-        embed.add_embed_field(name="Evaluated each 5 minutes", value=eval_str, inline=False)
-        embed.add_embed_field(name="Configured watchlist", value=watch_str, inline=False)
+        eval_str = ", ".join(active) if active else "*Empty — check config.BROKER.symbols / WATCHLIST.*"
+        watch_str = ", ".join(watchlist) if watchlist else "(empty)"
+        embed.add_embed_field(name="Universe", value=eval_str, inline=False)
+        embed.add_embed_field(name="Configured list", value=watch_str, inline=False)
         embed.add_embed_field(name="Symbol count", value=str(len(active)), inline=True)
-        max_slots = config.get_confluence_max_slots(None)
-        embed.set_footer(
-            text=f"Mode: {config.MODE} | Confluence ≥{config.SIGNAL_CONFLUENCE}/{max_slots} to enter"
-        )
+        embed.set_footer(text=f"Mode: {config.MODE} | Timeframe: {config.BROKER.timeframe}")
         embed.set_timestamp()
         self._send(embed)
         logger.info(
@@ -140,17 +137,17 @@ class Notifier:
         """Discord alert when the regular session opens (09:30 ET)."""
         embed = DiscordEmbed(
             title="🔔 US market open",
-            description="Regular session started — signal evaluation is active on its schedule.",
+            description="Regular session started — regime evaluation runs on its schedule.",
             color="2ecc71",
         )
         embed.add_embed_field(name="Mode", value=mode.upper(), inline=True)
-        embed.add_embed_field(name="Capital", value=f"${capital_usd:,}", inline=True)
+        embed.add_embed_field(name="Capital (model)", value=f"${capital_usd:,}", inline=True)
         embed.add_embed_field(
             name="Entry slots today",
             value=f"{entries_remaining_today} / {max_entries_per_day} left",
             inline=True,
         )
-        embed.set_footer(text=f"Confluence required: {config.SIGNAL_CONFLUENCE} of 5")
+        embed.set_footer(text="Market-regime scaffold (HMM wiring pending)")
         embed.set_timestamp()
         self._send(embed)
         logger.info("Notified market open (Discord)")
@@ -227,7 +224,7 @@ class Notifier:
         losses: int,
         total_pnl: float,
         win_rate: float,
-        pdt_used: int,
+        day_trades_opened: int,
     ) -> None:
         """End-of-day summary embed."""
         color = "2ecc71" if total_pnl >= 0 else "e74c3c"
@@ -241,8 +238,8 @@ class Notifier:
         embed.add_embed_field(name="Losses", value=str(losses), inline=True)
         embed.add_embed_field(name="Total P&L", value=pnl_str, inline=True)
         embed.add_embed_field(name="Win Rate", value=f"{win_rate:.0%}", inline=True)
-        embed.add_embed_field(name="Day trades opened", value=str(pdt_used), inline=True)
-        embed.set_footer(text=f"Capital: ${config.CAPITAL_USD:,} | Mode: {config.MODE}")
+        embed.add_embed_field(name="Same-day opens (journal)", value=str(day_trades_opened), inline=True)
+        embed.set_footer(text=f"Capital (model): ${config.CAPITAL_USD:,} | Mode: {config.MODE}")
         embed.set_timestamp()
         self._send(embed)
         logger.info(

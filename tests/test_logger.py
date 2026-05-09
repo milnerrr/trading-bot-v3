@@ -106,17 +106,6 @@ def test_get_consecutive_losses(trade_logger):
     assert trade_logger.get_consecutive_losses() == 3
 
 
-def test_get_day_trades_rolling(trade_logger):
-    """Day trades should be returned for the rolling window."""
-    t1 = trade_logger.log_entry(
-        symbol="TSLA", entry_price=250.00, qty=10,
-        side="long", stop=245.00, target=257.50,
-    )
-    trade_logger.log_exit(t1, exit_price=255.00, pnl=50.00, is_day_trade=True)
-    day_trades = trade_logger.get_day_trades_rolling_5_days()
-    assert len(day_trades) >= 1
-
-
 def test_get_open_trade_by_symbol(trade_logger):
     """Should return the open trade for a symbol."""
     trade_logger.log_entry(
@@ -150,3 +139,4 @@ def test_get_trades_summary_today(trade_logger):
     assert summary["losses"] == 1
     assert summary["total_pnl"] == 80.0
     assert summary["win_rate"] == 0.5
+    assert "day_trades_opened" in summary

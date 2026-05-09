@@ -79,7 +79,7 @@ def test_notify_eod_summary(notifier):
 
         notifier.notify_eod_summary(
             trades=5, wins=3, losses=2,
-            total_pnl=120.0, win_rate=0.6, pdt_used=2,
+            total_pnl=120.0, win_rate=0.6, day_trades_opened=2,
         )
         mock_instance.add_embed.assert_called_once()
 
