@@ -7,14 +7,14 @@
 
 | Setting | Value |
 |---|---|
-| **Instance type** | `t3.medium` (2 vCPU, 4GB RAM, ~$30/month) |
+| **Instance type** | `t3.medium` (2 vCPU, 4GB RAM, ~$30/month) — **recommended** |
 | **OS / AMI** | Amazon Linux 2023 |
 | **Storage** | 20 GB gp3 SSD |
 | **Region** | `us-east-1` (N. Virginia) — closest to Alpaca's servers |
 | **Security Group** | Inbound: SSH (port 22) from your IP only |
 | **Key pair** | Save `.pem` to `~/.ssh/` on your Mac |
 
-> **Why t3.medium:** FinBERT alone consumes 1.2–1.5GB RAM. The 4GB gives comfortable headroom for FinBERT + CNN pattern model running simultaneously without OOM kills mid-session.
+> **Sizing:** The live stack is **HMM + pandas + websocket streams** (no FinBERT or heavy CNN inference in `main.py`). **`t3.medium`** leaves comfortable headroom for training spikes and monitoring. **`t3.small`** can work for paper trading with less headroom; watch RAM during the first **`--train-only`** or startup train when `data/models/volatility_hmm.pkl` is built.
 
 ---
 
@@ -113,19 +113,42 @@ pip install -r requirements.txt
 
 ## Step 7: Create the .env File
 
+Match **`.env.example`** in the repo (no `OPENAI_API_KEY` in this project).
+
 ```bash
 nano .env
 ```
 
-Paste:
+Paste (fill in your values):
 ```
+# Alpaca — Paper
 ALPACA_PAPER_KEY=your_paper_api_key
 ALPACA_PAPER_SECRET=your_paper_secret_key
+
+# Alpaca — Live (leave blank until ready)
 ALPACA_LIVE_KEY=
 ALPACA_LIVE_SECRET=
-OPENAI_API_KEY=your_openai_key
+
+# Market data: auto = omit feed; Alpaca picks best for your plan. Or: iex | sip
+ALPACA_DATA_FEED=auto
+
+# Optional: data.alpaca.markets keys only (e.g. live keys while TRADING_MODE=paper)
+# ALPACA_DATA_KEY=
+# ALPACA_DATA_SECRET=
+
+# Discord
 DISCORD_WEBHOOK_URL=your_discord_webhook_url
+
+# Mode toggle
 TRADING_MODE=paper
+
+# Optional: EventNotifier (monitoring/notifier.py)
+# MONITORING_WEBHOOK_URL=
+# MONITORING_EMAIL_TO=
+# MONITORING_EMAIL_FROM=
+# MONITORING_SMTP_HOST=
+# MONITORING_SMTP_USER=
+# MONITORING_SMTP_PASSWORD=
 ```
 
 Save: `Ctrl+O` → `Enter` → `Ctrl+X`
@@ -166,10 +189,38 @@ The bot trades while you're asleep — 12:30am to 7:00am AEST.
 
 ---
 
-## Step 9: Create Log Directory
+## Step 9: Create Data Directories
+
+The bot writes logs, the SQLite journal, the HMM pickle, and dashboard JSON under **`data/`**. Create the expected layout once:
 
 ```bash
-mkdir -p ~/trading-bot-v3/data/logs
+mkdir -p ~/trading-bot-v3/data/logs \
+         ~/trading-bot-v3/data/models \
+         ~/trading-bot-v3/data/monitoring
+```
+
+**First run:** If `data/models/volatility_hmm.pkl` is missing, startup (or **`python main.py --train-only`**) will **train and write** the model — allow time and sufficient RAM on first launch.
+
+**Optional — warm the model before systemd:**
+
+```bash
+cd ~/trading-bot-v3 && source venv/bin/activate
+python main.py --train-only
+```
+
+**Paper validation without orders:**
+
+```bash
+python main.py --dry-run
+```
+
+The main service command stays **`venv/bin/python main.py`**; use **`--dry-run`** in **`ExecStart`** only if you intentionally want a no-order smoke test on the instance.
+
+**Optional Streamlit dashboard** (reads `data/monitoring/dashboard_state.json`): run **separately** — not bundled in the same systemd unit unless you choose to add a second service:
+
+```bash
+cd ~/trading-bot-v3 && source venv/bin/activate
+streamlit run monitoring/streamlit_app.py
 ```
 
 ---
@@ -214,6 +265,7 @@ User=ec2-user
 WorkingDirectory=/home/ec2-user/trading-bot-v3
 Environment="PATH=/home/ec2-user/trading-bot-v3/venv/bin"
 ExecStart=/home/ec2-user/trading-bot-v3/venv/bin/python main.py
+# Optional smoke test (no orders): .../python main.py --dry-run
 Restart=always
 RestartSec=10
 StandardOutput=append:/home/ec2-user/trading-bot-v3/data/logs/bot.log
@@ -417,7 +469,7 @@ Shows the exact commit hash and message of what's currently deployed.
 ## Checking Server Health
 
 ```bash
-# Memory usage — confirm FinBERT + CNN not exhausting 4GB
+# Memory usage — HMM train / pandas history can spike briefly
 free -m
 
 # CPU usage
@@ -427,7 +479,7 @@ htop
 df -h
 
 # Check trades DB
-sqlite3 ~/trading-bot-v3/data/trades.db "SELECT * FROM trades ORDER BY timestamp DESC LIMIT 10;"
+sqlite3 ~/trading-bot-v3/data/trades.db "SELECT id, symbol, entry_time, side, status, pnl FROM trades ORDER BY entry_time DESC LIMIT 10;"
 ```
 
 ---
@@ -452,4 +504,4 @@ sqlite3 ~/trading-bot-v3/data/trades.db "SELECT * FROM trades ORDER BY timestamp
 
 ---
 
-*Last updated: April 2026 | Repo: trading-bot-v3 | Instance: t3.medium | OS: Amazon Linux 2023 | Region: us-east-1*
+*Last updated: May 2026 | Repo: trading-bot-v3 | Instance: t3.medium (t3.small possible with less headroom) | OS: Amazon Linux 2023 | Region: us-east-1*

@@ -1,40 +1,58 @@
-# AI Trading Bot — Phase 1 Project Brief
+# AI Trading Bot — Project Brief
 > Hand this document to Perplexity Computer or Claude Code at the start of every session with: *"Read `trading-bot-brief-claude-updated.md` fully before we start. This is the full project context."*
 
 ---
 
 ## Current repo status (May 2026)
 
-The live codebase is a **market-regime scaffold**: `config.py` holds **Broker / HMM / strategy / risk / backtest / monitoring** sections; `main.py` runs **APScheduler** with sync, EOD, and a **regime evaluation stub** (no HMM inference or orders yet). The previous signal + sentiment + ranking + old backtester live in **`archive/legacy_pre_regime/`** (reference only).
+**Entry point:** `main.py` defines **`TradingSystem`**, which wires Alpaca, **`MarketDataClient`** (`data/market_data.py`), HMM, strategy, risk, execution, and monitoring. **Live trading is event-driven:** `MarketDataClient` runs **`StockDataStream`** subscriptions for **5-minute bars** and **quotes** on `config.WATCHLIST`; bar callbacks push into a **`queue.Queue`**, and `TradingSystem.run()` blocks on that queue (with a short timeout for feed-health checks). There is **no APScheduler-driven live loop** in `main.py`.
 
-Treat **`config.py`** and **`.env`** as source of truth for parameters. Much of the narrative below describes the **archived** design; use it for historical context only.
+**HMM:** `hmm_engine.py` — BIC-selected **Gaussian HMM**, persisted as **`data/models/volatility_hmm.pkl`**, with online updates from features built in `data/feature_engineering.py`. **Startup** retrains if the file is missing or older than 7 days; **`_maybe_weekly_retrain`** in the bar loop retrains when at least 7 days have passed since the last training **in that process** (after any train, `last_retrain_at` is set).
+
+**Strategy:** `core/regime_strategies.py` — **`StrategyOrchestrator`**, regime-based allocation signals, **`Signal`** dataclass.
+
+**Risk:** `risk_manager.py` — **`RiskManager.validate_signal`**, **`CircuitBreaker`** (daily / weekly / peak drawdown tiers), correlation and limits per **`config.RISK`**.
+
+**Execution:** `broker/order_executor.py` — **`submit_order`** (limit-first entry, optional market retry after timeout), **`submit_bracket_order`**, **`modify_stop`**; trailing stops in **`main._update_trailing_stops`** (ATR multiple varies by regime label).
+
+**Positions:** `broker/position_manager.py` — **`BrokerPositionManager`**, startup sync, **`TradingStream`** trade updates. Root **`position_manager.py`** retains **EOD / cron–era** helpers for tests and legacy use; **live `main.py` does not schedule 15:30 / 15:45-style EOD jobs.**
+
+**Monitoring:** `monitoring/logger.py` (**`MonitoringLogger`**), `monitoring/notifier.py` (**`EventNotifier`** — optional `MONITORING_WEBHOOK_URL`, email/SMTP env vars), `monitoring/dashboard.py` → **`data/monitoring/dashboard_state.json`**; optional **`monitoring/streamlit_app.py`**.
+
+**CLI:** `--dry-run`, `--train-only`, `--backtest` (with `--compare` / `--stress-test` forwarded into the backtest argv), `--dashboard`.
+
+**State:** **`state_snapshot.json`** at repo root (shutdown / error paths).
+
+Legacy **FinBERT / sentiment / confluence signal stack** and the old backtester live under **`archive/legacy_pre_regime/`** — **archived reference only**, not the production path.
+
+Treat **`config.py`** and **`.env.example`** / **`.env`** as source of truth for parameters. The sections below expand the same architecture without repeating the old scaffold narrative.
 
 ---
 
-## Project Overview (archived direction)
+## Project overview
 
-Earlier design goals included:
+- Trades **US equities** via **Alpaca** (paper first; live when validated).
+- **Regime-first**: **Training** fits on **daily** bars (first watchlist symbol); **live** features each bar come from rolling **5-minute** history via `data/feature_engineering.py`, updating **`RegimeState`** online.
+- **Risk**: exposure caps, correlation-aware sizing, daily/weekly/peak drawdown tiers, max concurrent positions, duplicate-signal window, etc. (see `config.RISK`).
+- **Monitoring**: structured **`MonitoringLogger`**, optional **`EventNotifier`** (webhook/email env vars), Discord via **`notifier.Notifier`**, and a **Rich/Streamlit-shaped dashboard** driven by `data/monitoring/dashboard_state.json`.
 
-- Trades **US equities only** via **Alpaca** (paper first; live when validated).
-- **Flat by end of session** — scheduled **EOD cancel + close**, with exits during the day.
-- **5-minute bar technicals** plus optional sentiment — superseded by the regime roadmap.
-
-**Not in scope (current scaffold):** FinBERT/Claude sentiment pipeline in production (see archive).
+**Not in the live `main.py` path:** FinBERT / Claude sentiment, legacy signal confluence engine, or the old root **`position_manager.py`** APScheduler + EOD cron flow (that file remains for tests/legacy; runtime uses **`broker/position_manager.py`**).
 
 ---
 
 ## Account structure
 
-**Broker policy** (margin vs cash, day-trade counts, buying power) is **your** responsibility. The bot does **not** implement FINRA pattern-day-trader limits; it uses **`config.RISK`** (e.g. `max_daily_trades`, drawdown halts) and the trade journal’s `is_day_trade` flag for bookkeeping only.
+**Broker policy** (margin vs cash, day-trade counts, buying power) is **your** responsibility. The bot does **not** implement FINRA pattern-day-trader limits; it uses **`config.RISK`** and the trade journal’s `is_day_trade` flag for bookkeeping only.
+
+**Operational note:** The current runtime does **not** schedule a mandatory **end-of-session flat** like the legacy bot. Positions are **DAY** orders where applicable; plan **manual or external scheduling** if you require flat-at-close.
 
 ---
 
-## Environment Setup (Mac)
+## Environment setup (Mac)
 
 ### Step 1: Prerequisites
 ```bash
-# Confirm Python 3.11+ (project uses modern typing / deps)
-python3 --version
+python3 --version   # 3.11+ recommended
 
 # pyenv optional
 brew install pyenv
@@ -45,19 +63,37 @@ pyenv global 3.11.9
 ### Step 2: Project layout (repository root)
 ```
 trading-bot-v3/
-├── config.py                 # Regime scaffold: Broker, HMM, strategy, risk, backtest, monitoring
-├── main.py                   # APScheduler: sync, regime stub, EOD
-├── stock_bars.py             # Alpaca bar fetch helpers (SIP / feed edge cases)
-├── position_manager.py       # Sync, kill switches, EOD
-├── order_executor.py         # Alpaca market entry + OCO exits (transitional ATR defaults)
-├── notifier.py               # Discord embeds
-├── logger.py                 # SQLite trade journal (data/trades.db)
-├── archive/legacy_pre_regime/  # Old signal_engine, sentiment, ranking, backtester, tests
+├── main.py                    # TradingSystem: bar queue, HMM, strategy, risk, orders
+├── config.py                  # BROKER, HMM, STRATEGY, RISK, BACKTEST, MONITORING, EXECUTION
+├── hmm_engine.py              # Volatility HMM: BIC, fit, save/load, online update, flicker
+├── risk_manager.py            # validate_signal + CircuitBreaker
+├── logger.py                  # SQLite trade journal → data/trades.db
+├── notifier.py                # Discord embeds
+├── position_manager.py        # Legacy EOD/cron helpers — not wired by live main.py
+├── state_snapshot.json        # Runtime (regime, positions, circuit history)
+├── core/
+│   └── regime_strategies.py   # StrategyOrchestrator, Signal
 ├── data/
+│   ├── market_data.py         # MarketDataClient: historical + StockDataStream (bars/quotes)
+│   ├── feature_engineering.py
+│   ├── models/                # volatility_hmm.pkl (train / first run)
+│   ├── monitoring/            # dashboard_state.json
 │   ├── trades.db
 │   └── logs/
-├── .env
-├── .env.example
+├── broker/
+│   ├── alpaca_client.py
+│   ├── order_executor.py      # BrokerOrderExecutor
+│   └── position_manager.py    # BrokerPositionManager + TradingStream
+├── backtest/
+│   ├── backtester.py
+│   └── stress_test.py
+├── monitoring/
+│   ├── dashboard.py
+│   ├── logger.py
+│   ├── notifier.py
+│   └── streamlit_app.py
+├── archive/legacy_pre_regime/ # Old sentiment/signal stack — reference only
+├── .env, .env.example
 ├── requirements.txt
 └── tests/
 ```
@@ -70,16 +106,15 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`requirements.txt` includes **alpaca-py**, **hmmlearn**, **scikit-learn**, **ta**, **apscheduler**, **discord-webhook**, **pytz**, **rich**, **schedule**, etc. (see file for the authoritative list).
+Authoritative dependency list: **`requirements.txt`** — core runtime: `alpaca-py`, `hmmlearn`, `scikit-learn`, `numpy`, `scipy`, `pandas`, `ta`, `python-dotenv`, `websocket-client`, `discord-webhook`, `rich`, `streamlit`, `pytest`. **`schedule` / `apscheduler`** are listed but the **live `main.py` path does not use them** for the bar-driven loop.
 
 ### Step 4: `.env` (copy from `.env.example`)
-Key groups:
 
 - **Alpaca trading keys** — `ALPACA_PAPER_KEY` / `ALPACA_PAPER_SECRET` (and live pair when ready).
-- **Market data** — `ALPACA_DATA_FEED` (`auto` \| `iex` \| `sip`); optional `ALPACA_DATA_KEY` / `ALPACA_DATA_SECRET` if data entitlement differs from trading keys (see comments in `.env.example` and `config.py`).
+- **Market data** — `ALPACA_DATA_FEED` (`auto` \| `iex` \| `sip`); optional `ALPACA_DATA_KEY` / `ALPACA_DATA_SECRET` if data entitlement differs from trading keys.
 - **Discord** — `DISCORD_WEBHOOK_URL`.
 - **Mode** — `TRADING_MODE=paper` or `live`.
-- **Market data** — `ALPACA_DATA_FEED`, optional separate data keys (see `.env.example`).
+- **Optional monitoring** — `MONITORING_WEBHOOK_URL`, `MONITORING_EMAIL_*`, `MONITORING_SMTP_*` (see `monitoring/notifier.py`).
 
 Never commit `.env`.
 
@@ -87,148 +122,130 @@ Never commit `.env`.
 
 ## Core configuration (`config.py`)
 
-**Current model**
+- **`MODE`** — from `TRADING_MODE`; selects Alpaca key pair and base URL.
+- **`BROKER`** / **`WATCHLIST`** — universe (`BROKER.symbols`); bars are 5-minute for the live loop.
+- **`HMM`** — training windows, BIC search, `model_dir`, flicker/stability thresholds, min confidence.
+- **`STRATEGY`** — target allocations and leverage by regime character, rebalance band, uncertainty sizing.
+- **`RISK`** — per-trade risk, max exposure/leverage, sector cap, concurrency, spread checks, drawdown reduce/halt tiers, consecutive-loss cooldown.
+- **`BACKTEST`** — walk-forward windows, slippage, capital for backtests.
+- **`MONITORING`** — dashboard refresh / alert rate limits.
+- **`EXECUTION`** — ATR multiples used by strategies / legacy helpers (`STOP_LOSS_ATR_MULT`, `TAKE_PROFIT_ATR_MULT`).
 
-- `MODE` / Alpaca keys / optional **data** key override and **`ALPACA_BARS_FEED`** — unchanged pattern for API access.
-- **`BROKER`** — `timeframe`, `symbols`, `paper` (mirrors `MODE` for display).
-- **`HMM`**, **`STRATEGY`**, **`RISK`**, **`BACKTEST`**, **`MONITORING`** — regime and risk parameters (see dataclass instances in code).
-- **Compatibility shims** — `WATCHLIST`, `CAPITAL_USD`, `MAX_TRADES_PER_DAY`, `MAX_DAILY_LOSS_PCT`, `get_position_size_pct`, etc., map into the sections above for `position_manager` / `order_executor` until the regime engine owns sizing.
-
-Treat narrative examples in the rest of this brief as **historical** unless they match `config.py`.
-
----
-
-## Market data (`signal_engine.py` + `stock_bars.py`)
-
-- Pulls **5-minute OHLCV** from Alpaca’s historical stock client using **`config.ALPACA_DATA_KEY`** (with `config.ALPACA_BARS_FEED` / optional SIP-safe pathing).
-- Computes **VWAP**, **EMA(9)**, **EMA(21)**, **EMA(TREND_FILTER_EMA)**, **RSI(14)**, **ATR(14)**, **20-bar volume average** via **pandas-ta-classic**.
-- Optional **TA-Lib ADX** confirmation when `use_talib` + `talib_confirmation_mode == "adx"` for that symbol — adds a **sixth** confluence slot when sentiment is on (five “base” tech + sentiment + ADX when enabled).
+Compatibility shims: `CAPITAL_USD`, `MAX_TRADES_PER_DAY`, `get_position_size_pct`, `get_stop_atr_mult`, etc.
 
 ---
 
-## Signal engine / confluence
+## Market data
 
-A direction **wins** if:
+- **Historical**: `MarketDataClient.get_historical_bars` — used to preload intraday history, train/refit the HMM on **daily** bars (first symbol in `WATCHLIST` as proxy), and for backtests.
+- **Live**: `StockDataStream` subscribes to **5-minute bars** and **quotes** for `WATCHLIST`; bar callbacks enqueue work for the main loop.
 
-1. Its **passing check count** ≥ that symbol’s `signal_confluence`, **and**
-2. **Trend filter** allows it (close vs trend EMA), **and**
-3. Live loop gates (flat for symbol, `can_trade()`, market open for real orders, etc.) pass.
-
-**Per-side checks (conceptual)**
-
-| Slot | Long idea | Short idea |
-|------|-----------|------------|
-| VWAP | Close > VWAP | Close < VWAP |
-| EMA cross | EMA9 > EMA21 | EMA9 < EMA21 |
-| RSI | RSI > `rsi_long_min` | RSI < `rsi_short_max` |
-| Volume | Volume > `volume_multiplier` × 20-bar avg | Same |
-| Sentiment *(if `USE_SENTIMENT`)* | Score > `sentiment_threshold` | Score < `1 - sentiment_threshold` |
-| TA-Lib ADX *(if enabled)* | ADX ≥ `adx_min` | Same |
-
-**Confidence** in logs is the count of passing checks for the chosen side; **required** is `signal_confluence`. **Total slots** = `get_confluence_max_slots(symbol)` (5–6 depending on TA-Lib + sentiment).
-
-**Bracket exits** use per-symbol **`stop_atr_mult`** and **`target_atr_mult`** against **ATR(14)** at signal time (see `order_executor.submit_bracket_order`).
+If no bar arrives for **>15 minutes**, the system sets **`pause_signals`** (stops remain; see `main.py` feed health). Recovery clears the flag when bars are fresh again.
 
 ---
 
-## Sentiment (`sentiment.py`)
+## HMM (`hmm_engine.py`)
 
-**Live path**
-
-1. Fetch recent headlines via **Alpaca News** (`NewsClient` using trading keys).
-2. Keep articles whose `published_at` falls in a **rolling window** (`SENTIMENT_ROLLING_WINDOW_HOURS`, default **8h** unless overridden in env).
-3. For each article, reuse or compute a **cached FinBERT-derived score** in **`SENTIMENT_ARTICLE_CACHE_PATH`** (SQLite, keyed by URL hash; TTL `SENTIMENT_ARTICLE_CACHE_TTL_HOURS`). Debounced flush + explicit flush on shutdown (`flush_article_sentiment_cache`).
-4. **Aggregate** = mean of per-article scores (0, 0.5 neutral bucket, or 1.0 style mapping from FinBERT pipeline — see implementation).
-5. If aggregate is in **[0.4, 0.6]** and Claude is enabled, call **Anthropic** once on the in-window headlines (`temperature=0`, model from `ANTHROPIC_SENTIMENT_MODEL`). Parse a single **0..1** float; on failure, fall back to **neutral 0.5** for that Claude attempt.
-6. If **no eligible articles** in the window → **neutral `SENTIMENT_NEUTRAL_SCORE`** (0.5) with **no** FinBERT/Claude work.
-
-**Backtests** can mirror live or disable Claude via `BACKTEST_SENTIMENT_USE_CLAUDE` for speed.
+- **Training**: Gaussian HMM with BIC-driven component count; model persisted under **`data/models/volatility_hmm.pkl`** (see `config.HMM.model_dir`).
+- **Online**: each bar, latest feature vector → filtered regime update; exposes **label**, **probability**, **flickering**, **consecutive_bars** stability.
+- **Retrain**: **Startup** — missing file or **`.pkl` mtime older than 7 days** (`_load_or_train_hmm`). **In-session** — `_maybe_weekly_retrain` after `last_retrain_at` is set (typically following a train in that process).
 
 ---
 
-## Position manager (`position_manager.py`)
+## Strategy (`core/regime_strategies.py`)
 
-### State & sync
-
-- **`sync()`** every **60s** (`main.sync_and_check`): reconciles Alpaca positions into `positions`; if a tracked symbol disappears from the API, attempts **journal exit** + Discord **exit** notification (price may be approximate — see `log_exit` call sites).
-- **Never open a second position** in the same symbol in the live loop — `has_position(symbol)` short-circuits evaluation.
-
-### Kill switch layers (master `can_trade()`)
-
-| Layer | Behavior |
-|-------|----------|
-| Manual halt | `_halt_trading` blocks |
-| EOD flag | After `begin_eod_monitoring`, no new entries |
-| Daily loss | Realized P&L today vs `CAPITAL_USD * MAX_DAILY_LOSS_PCT` (from `RISK.daily_dd_halt`) — halt, notify, **`close_all_positions`** |
-| Consecutive losses | Cooldown (`RISK.consecutive_loss_cooldown_minutes`) + notify when `CONSECUTIVE_LOSS_LIMIT` hit |
-| Max trades today | Blocks when **`MAX_TRADES_PER_DAY`** entries opened today |
-
-### EOD
-
-- **`begin_eod_monitoring`** (**15:30 ET** cron in `main.py`) — `_eod_no_new_entries`.
-- **`force_close_all`** (**15:45 ET**) — cancel orders, market-close all positions, journal updates, clear local positions.
-
-Also: graceful shutdown hooks attempt **Discord stop notification** and **`executor.close_all_positions()`** as a safety net.
+- **`StrategyOrchestrator`** builds signals per symbol from **5m OHLCV** + current **`RegimeState`** (volatility-ranked logic; not the old RSI/VWAP confluence table).
+- Signals carry **direction** (long/flat), **entry_price**, **stop_loss**, **take_profit**, **position_size_pct**, **leverage**, and metadata for logging.
+- **Rebalance band** (`STRATEGY.rebalance_threshold`): avoids churn when current allocation is already near target.
 
 ---
 
-## Orders (`order_executor.py`)
+## Risk (`risk_manager.py`)
 
-- **Market** parent with **`order_class="bracket"`** — `stop_loss.stop_price`, `take_profit.limit_price` from ATR multiples.
-- **Sizing** ≈ **`CAPITAL_USD * position_size_pct(symbol)`** ÷ price (fractional qty rounded — see code). The `confluence` argument is **not** currently used for sizing.
-- Guards: Alpaca clock (market open), buying power, positive qty.
+- **`validate_signal`**: can **approve**, **reject** (with reason), or **approve with modifications** (e.g. size trims).
+- **`CircuitBreaker`**: separate **reduce** vs **halt** flags for daily, weekly, and peak drawdown vs `config.RISK` thresholds; on halt the runtime calls **`close_all_positions`**.
+- Portfolio snapshot includes equity, cash, positions, daily/weekly PnL from **`TradeLogger`**, flicker rate from HMM.
 
 ---
 
-## Logging & telemetry
+## Orders (`broker/order_executor.py`)
+
+- **Default `submit_order`**: **limit** entry (slight offset from reference price), wait **`limit_timeout_seconds`**, cancel if unfilled, optionally **market** retry.
+- **`submit_bracket_order`**: limit/bracket variant with **stop** + **take-profit** legs (available if you wire calls to it).
+- **`modify_stop`**: tightens protective **stop** orders when **`_update_trailing_stops`** in `main.py` computes a higher (long) stop from ATR; requires an existing open stop order.
+
+---
+
+## Positions (`broker/position_manager.py`)
+
+- **`sync_on_startup`**: pulls open positions from Alpaca into **`TrackedPosition`**.
+- **`start_trade_updates`**: **TradingStream** for fills/cancels to keep local state aligned.
+- **`update_position_mark`**: mark-to-market from bar closes + regime label for dashboard.
+
+---
+
+## Logging and telemetry
 
 ### SQLite journal (`logger.py`)
 
-Table **`trades`**: symbol, entry/exit timestamps, qty, side, stop, target, PnL, `trigger_signals`, `sentiment_score`, `is_day_trade`, `status` (`open` / `closed` / `eod_close`, etc.).
+Table **`trades`**: `symbol`, `entry_time`, `entry_price`, `qty`, `side`, `stop`, `target`, `exit_*`, `pnl`, `trigger_signals`, `sentiment_score`, `is_day_trade`, `status`.
 
 ### Files
 
 - **`data/logs/bot_<session>.log`** — main process logs.
-- **`data/logs/assessments_<session>.log`** — structured lines from the regime stub / future evaluator.
+- **`data/monitoring/dashboard_state.json`** — snapshot for Rich/Streamlit monitoring (regime, PnL, DD, positions, recent signals).
+- **`state_snapshot.json`** — persisted on shutdown/errors (regime, positions, circuit breaker history).
+
+### Assessment log
+
+Logger **`bot.assessment`** — structured **approve/reject/modify/dry-run** lines per signal.
 
 ---
 
 ## Discord (`notifier.py`)
 
-Embeds include (non-exhaustive): **bot started**, **pre-market universe**, **market open**, **entries**, **exits**, **kill switch**, **EOD summary** (includes same-day `is_day_trade` open count from the journal), **shutdown**.
+Embeds for trade lifecycle, kill switch, EOD summary helpers, etc. **`EventNotifier`** (`monitoring/notifier.py`) adds rate-limited **regime change**, **feed down**, **HMM retrained**, **circuit breaker**, **large PnL** alerts to console/log and optional webhook/email.
 
 ---
 
-## Scheduler (`main.py`, APScheduler, `US/Eastern`)
+## Runtime (`main.py`)
 
-| Trigger | Job |
-|---------|-----|
-| **08:00 ET** cron | **`premarket_scan`** — `reset_daily_state`, Discord universe announcement |
-| **09:30 ET** cron | **`market_open`** — log + Discord |
-| **Every 60s** | **`sync_and_check`** — Alpaca sync + `can_trade()` side effects |
-| **Every N min** | **`regime_evaluate_stub`** — logs only (`MONITORING.regime_eval_interval_minutes`) |
-| **15:30 ET** | **`begin_eod_monitoring`** |
-| **15:45 ET** | **`force_close_all`** |
-| **16:15 ET** | **`daily_report`** |
+1. **Startup**: verify account, load/train HMM, sync positions, optional state snapshot log, start **bar + quote + trade** streams.
+2. **Loop**: on each bar — update history, compute features, **regime**, generate signals, **risk** gate, **submit orders** (unless `--dry-run`), **trailing stops**, **circuit breaker**, dashboard write, optional `--dashboard` logging.
+3. **CLI**: top-level `--dry-run`, `--train-only`, `--dashboard`. **`--backtest`** consumes remaining argv for the walk-forward CLI; **`--compare`** and **`--stress-test`** on `main.py` are appended into that argv when set (see `main` guard).
 
-Interval jobs remain registered continuously; the **regime stub** early-returns when Alpaca reports the market is closed.
+There is **no** APScheduler job table in `main.py` for the live loop; scheduling is **event-driven** off the data stream.
 
 ---
 
 ## Backtesting / tooling
 
-- Legacy **`backtester.py`** and **`download_historical_bars.py`** are under **`archive/legacy_pre_regime/`**. New backtests should use **`config.BACKTEST`** parameters when implemented.
+```bash
+python main.py --backtest -- --symbols SPY --start 2019-01-01 --end 2024-12-31
+python main.py --backtest --compare -- --symbols SPY --start 2019-01-01 --end 2024-12-31
+python main.py --backtest --stress-test -- --symbols SPY
+```
+
+Implementation: **`backtest/backtester.py`**, **`backtest/stress_test.py`**.
+
+Optional UI:
+
+```bash
+streamlit run monitoring/streamlit_app.py
+```
+
+(reads `data/monitoring/dashboard_state.json`; run on a machine that can see the bot’s data directory.)
 
 ---
 
-## Maintainer checklist (sessions)
+## Maintainer checklist
 
-1. **Read `config.py` + `.env.example` before proposing constants** — the merged ticker map is the strategy definition.
-2. **Never embed secrets** — only `python-dotenv` / env vars.
-3. **Order submissions** must respect **`can_trade()`**, symbol **`has_position`**, Alpaca clock, and buying power.
-4. **Bracket exits** preferred at submission for entries (stop + profit legs).
-5. **EOD path is mandatory operationally** — scheduled close + shutdown safety net.
-6. **Paper is default** — flip `TRADING_MODE` deliberately for live.
+1. Read **`config.py`** + **`.env.example`** before changing constants.
+2. Never embed secrets — only env vars / `python-dotenv`.
+3. Orders must pass **`RiskManager.validate_signal`** and respect Alpaca clock and buying power.
+4. After changing HMM or data feed settings, validate with **`--train-only`** or a short **`--dry-run`** session.
+5. Paper is default — flip **`TRADING_MODE`** deliberately for live.
+6. If you need **flat by end of session**, implement or operate it outside this `main.py` (legacy EOD helpers exist only on the old `position_manager.py`).
 
 ---
 
@@ -238,16 +255,31 @@ Interval jobs remain registered continuously; the **regime stub** early-returns 
 cd /path/to/trading-bot-v3
 source venv/bin/activate
 
-# Run scheduler + trading loop
+# Train/save HMM and exit (good on a fresh VPS)
+python main.py --train-only
+
+# Full pipeline, no orders
+python main.py --dry-run
+
+# Live (paper or live per .env)
 python main.py
 
 # Inspect recent trades
 sqlite3 data/trades.db "SELECT id, symbol, entry_time, side, status, pnl FROM trades ORDER BY entry_time DESC LIMIT 10;"
-
-# Recent “day-trade” flagged rows (schema uses is_day_trade)
-sqlite3 data/trades.db "SELECT entry_time, symbol, is_day_trade FROM trades WHERE is_day_trade=1 ORDER BY entry_time DESC LIMIT 20;"
 ```
 
 ---
 
-*Last updated: May 2026 — market-regime scaffold in repo root; legacy stack in `archive/legacy_pre_regime/`. Read `config.py` for `BROKER`, `HMM`, `STRATEGY`, and `RISK` before interpreting behavior.*
+## Legacy reference (archive only)
+
+The following applied to **`archive/legacy_pre_regime/`** and **not** to the current `main.py` stack:
+
+- **Signal engine** — VWAP/EMA/RSI/volume **confluence** table, per-symbol thresholds.
+- **Sentiment** — Alpaca News + FinBERT cache + optional Claude aggregate.
+- **Root `position_manager.py`** — 60s **`sync()`**, APScheduler hooks, **`begin_eod_monitoring`**, **`force_close_all`**.
+
+Use the archive for porting ideas or regression tests, not as a description of production behavior.
+
+---
+
+*Last updated: May 2026 — regime HMM + websocket runtime in repo root; legacy stack in `archive/legacy_pre_regime/`. Read `config.py` for `HMM`, `STRATEGY`, and `RISK` before interpreting behavior.*
