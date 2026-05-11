@@ -69,7 +69,7 @@ class AllocationBacktester:
         slippage_pct: float = config.BACKTEST.slippage_pct,
         fee_per_share: float = 0.000003,
         commission_per_trade: float = 0.0,
-        rebalance_threshold: float = config.STRATEGY.rebalance_threshold,
+        rebalance_threshold: float = config.STRATEGY.rebalance.rebalance_threshold,
         fill_delay_bars: int = 1,
         train_window: int = config.BACKTEST.train_window,
         test_window: int = config.BACKTEST.test_window,

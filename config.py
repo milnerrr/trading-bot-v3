@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 from alpaca.data.enums import DataFeed
@@ -38,6 +38,9 @@ BASE_URL = "https://paper-api.alpaca.markets/v2" if MODE == "paper" else "https:
 
 DISCORD_URL = os.getenv("DISCORD_WEBHOOK_URL")
 
+# Operator-facing knobs: each dataclass below whose docstring contains **Operator levers**
+# lists tunable fields and what they do in one place — prefer editing those defaults there.
+
 
 # === Broker ==================================================================
 @dataclass
@@ -64,7 +67,17 @@ WATCHLIST: List[str] = BROKER.symbols
 # === HMM (market regime) ======================================================
 @dataclass
 class HMMConfig:
-    """HMM training and live inference must use the same bar timeframe (see ``training_timeframe``)."""
+    """HMM training and live inference must use the same bar timeframe (see ``training_timeframe``).
+
+    Operator levers (uncertainty / regime stability — see strategy assessment §2.3):
+      retrain_interval_bars — Expanding-window refit cadence; each refit rebuilds vol-rank → strategy mapping.
+      transition_uncertainty_size_mult — Haircut during unconfirmed transition; compounds with
+          STRATEGY.orchestrator_uncertainty.uncertainty_size_mult when flickering (Hamilton / Ang–Timmermann).
+      stability_bars — Bars of confirmation before a regime change is treated as real.
+      flicker_window — Bars used to count regime switches for flicker detection.
+      flicker_threshold — Switch count above which flicker fires (lower → trips sooner).
+      min_confidence — Posterior below this triggers orchestrator uncertainty sizing (with flicker).
+    """
 
     # Model search / training — must match ``training_timeframe`` used for ``update_online`` features
     training_timeframe: str = "1Day"
@@ -79,9 +92,7 @@ class HMMConfig:
     min_model_train_bars: int = 504
     # Feature standardisation window (calendar days ~ trading days)
     feature_zscore_window: int = 252
-    # Expanding-window refit cadence (bars)
     retrain_interval_bars: int = 126
-    # During unconfirmed transition: multiply sizes by this (keep prior regime label)
     transition_uncertainty_size_mult: float = 0.75
     # Persisted artefact directory (resolved under repo root by hmm_engine)
     model_dir: str = "data/models"
@@ -96,33 +107,145 @@ class HMMConfig:
 HMM = HMMConfig()
 
 
-# === Strategy (regime → exposure) =============================================
+# === Strategy (regime → exposure) — nested groups =============================
 @dataclass
-class StrategyConfig:
+class RegimeRoutingConfig:
+    """Vol-rank tertiles and semantic label overrides.
+
+    Operator levers:
+      defensive_label_set — Force high-vol/defensive strategy regardless of vol-rank mapping.
+      crash_label_set — Also apply allocation.crash_allocation cap (subset of defensive labels).
+      low_vol_rank_max — Normalised vol-rank position ≤ this maps to low-vol strategy (tertile boundary).
+      high_vol_rank_min — Normalised vol-rank position ≥ this maps to high-vol strategy.
+    """
+
+    defensive_label_set: Tuple[str, ...] = ("CRASH", "STRONG_BEAR", "BEAR")
+    crash_label_set: Tuple[str, ...] = ("CRASH", "STRONG_BEAR")
+    low_vol_rank_max: float = 0.33
+    high_vol_rank_min: float = 0.67
+
+
+@dataclass
+class IndicatorConfig:
+    """Bar indicators for signals and stops.
+
+    Operator levers:
+      ema_window — EMA span for trend filter and stop anchors (Faber-style horizon).
+      atr_window — ATR span for entry-stop distances (and aligned with live trailing ATR when desired).
+      min_ohlcv_bars — Minimum rows before emitting a signal (EMA warmup + buffer).
+    """
+
+    ema_window: int = 50
+    atr_window: int = 14
+    min_ohlcv_bars: int = 55
+
+
+@dataclass
+class BucketStopConfig:
+    """Entry stop distances as ATR multiples per vol bucket (not trailing exits — see EXECUTION).
+
+    Operator levers:
+      low_vol_stop_price_atr_mult — Low vol: leg from price = px − k·ATR.
+      low_vol_stop_ema_atr_mult — Low vol: leg from EMA = EMA − k·ATR; stop = max of the two legs.
+      mid_vol_stop_ema_atr_mult — Mid vol: stop = EMA − k·ATR.
+      high_vol_stop_ema_atr_mult — High vol: stop = EMA − k·ATR.
+    """
+
+    low_vol_stop_price_atr_mult: float = 3.0
+    low_vol_stop_ema_atr_mult: float = 0.5
+    mid_vol_stop_ema_atr_mult: float = 0.5
+    high_vol_stop_ema_atr_mult: float = 1.0
+
+
+@dataclass
+class AllocationConfig:
+    """Regime-aware allocation ladder (Ang & Bekaert; Kritzman et al.; mid trend ≈ Faber GTAA-style filter).
+
+    Operator levers:
+      low_vol_allocation — Target in calmest vol third (CAGR vs mis-label risk).
+      mid_vol_allocation_trend — Mid vol when price > EMA (trend intact).
+      mid_vol_allocation_no_trend — Mid vol when trend weak (chop / whipsaw trade-off).
+      high_vol_allocation — Highest vol third (rebound capture vs drawdown).
+      crash_allocation — Cap when label is in crash_label_set (tail vs optionality).
+    """
+
     low_vol_allocation: float = 0.95
     mid_vol_allocation_trend: float = 0.85
     mid_vol_allocation_no_trend: float = 0.55
     high_vol_allocation: float = 0.40
     crash_allocation: float = 0.20
+
+
+@dataclass
+class LeveragePolicyConfig:
+    """Low-vol leverage gate (Daniel & Moskowitz; Moreira & Muir vol-managed portfolios).
+
+    Operator levers:
+      low_vol_leverage — Requested leverage in low-vol bucket (capped by RISK.max_leverage).
+      allow_low_vol_leverage — Hard gate: False clamps leverage to 1× regardless of low_vol_leverage.
+      leverage_min_confidence — Minimum posterior before >1× can apply.
+    """
+
     low_vol_leverage: float = 1.0
-    # Gate for >1x exposure. When False (default), low_vol_leverage is clamped to 1.0.
     allow_low_vol_leverage: bool = False
-    # Minimum confidence required before any low-vol leverage above 1.0 is applied.
     leverage_min_confidence: float = 0.75
-    rebalance_threshold: float = 0.10
-    uncertainty_size_mult: float = 0.50
-    # --- Defensive overlay (shock detection on raw bars) -----------------
-    # Cap on position size when a shock is detected (single bar drop, range spike, vol shock).
+
+
+@dataclass
+class ShockDetectorConfig:
+    """Raw-bar circuit breaker (vol-jump + crash-bar style triggers); independent of HMM label.
+
+    Operator levers:
+      shock_defensive_cap — Position cap when shock fires; overlay forces leverage 1.0.
+      shock_return_threshold — Single-bar close-to-close return (e.g. −2.5%).
+      shock_range_threshold — (high−low)/close spike.
+      shock_vol_ratio_threshold — short_std / long_std vol-jump proxy (BTZ-style).
+      shock_vol_window_short — Numerator window for vol ratio.
+      shock_vol_window_long — Denominator window for vol ratio.
+    """
+
     shock_defensive_cap: float = 0.50
-    # Single-bar negative return threshold (close-to-close). e.g. -0.025 = -2.5%.
     shock_return_threshold: float = -0.025
-    # High-low range as fraction of close that signals an intraday volatility spike.
     shock_range_threshold: float = 0.04
-    # Trailing realised-vol shock: ratio of recent (5d) std vs longer (20d) std.
     shock_vol_ratio_threshold: float = 1.75
-    # Lookback windows for the trailing volatility ratio.
     shock_vol_window_short: int = 5
     shock_vol_window_long: int = 20
+
+
+@dataclass
+class RebalanceConfig:
+    """Turnover control vs tracking error (Markowitz / Davis–Norman inaction region).
+
+    Operator levers:
+      rebalance_threshold — If |target−current| ≤ threshold, signal is FLAT (no trade).
+    """
+
+    rebalance_threshold: float = 0.10
+
+
+@dataclass
+class OrchestratorUncertaintyConfig:
+    """Sizing when flickering or below HMM.min_confidence (layers after HMM transition mult).
+
+    Operator levers:
+      uncertainty_size_mult — Extra halving on orchestrator path (Ang & Timmermann boundary mitigation).
+    """
+
+    uncertainty_size_mult: float = 0.50
+
+
+@dataclass
+class StrategyConfig:
+    """Vol-bucket overlay on HMM: see nested dataclass docstrings for operator levers per section."""
+
+    regime_routing: RegimeRoutingConfig = field(default_factory=RegimeRoutingConfig)
+    indicators: IndicatorConfig = field(default_factory=IndicatorConfig)
+    bucket_stops: BucketStopConfig = field(default_factory=BucketStopConfig)
+    allocation: AllocationConfig = field(default_factory=AllocationConfig)
+    leverage: LeveragePolicyConfig = field(default_factory=LeveragePolicyConfig)
+    shock: ShockDetectorConfig = field(default_factory=ShockDetectorConfig)
+    rebalance: RebalanceConfig = field(default_factory=RebalanceConfig)
+    orchestrator_uncertainty: OrchestratorUncertaintyConfig = field(default_factory=OrchestratorUncertaintyConfig)
 
 
 STRATEGY = StrategyConfig()
@@ -131,6 +254,14 @@ STRATEGY = StrategyConfig()
 # === Risk ====================================================================
 @dataclass
 class RiskConfig:
+    """Portfolio and sizing guards.
+
+    Operator levers (strategy tuning cross-reference — assessment §2.2 / §2.8):
+      max_leverage — Hard ceiling; strategy + execution must stay ≤ this.
+      fractional_shares — False floors small intents to integer shares (can zero out small allocations).
+      fractional_min_qty — Minimum fractional qty before bot rejects intent.
+    """
+
     max_risk_per_trade: float = 0.01
     max_exposure: float = 0.80
     max_leverage: float = 1.25
@@ -156,13 +287,7 @@ class RiskConfig:
     # Preserved from prior bot: consecutive-loss cooldown (not part of original regime spec)
     consecutive_loss_limit: int = 3
     consecutive_loss_cooldown_minutes: int = 30
-    # --- Fractional share support (P0) ----------------------------------
-    # When True, sizing computes float qty (no integer truncation). When False,
-    # qty is floored to int and zero-qty intents are rejected.
     fractional_shares: bool = True
-    # Minimum acceptable fractional qty. Below this, an intent is rejected as
-    # "below fractional dust floor". Alpaca itself accepts 9 dp; this is a bot-side
-    # sanity floor.
     fractional_min_qty: float = 0.001
 
 
@@ -172,6 +297,12 @@ RISK = RiskConfig()
 # === Backtest / sizing capital (single source for scaffold) ===================
 @dataclass
 class BacktestConfig:
+    """Walk-forward and simulation defaults.
+
+    Operator levers:
+      fractional_shares — Mirror RISK.fractional_shares for backtest realism.
+    """
+
     slippage_pct: float = 0.0005
     # Adds ``slippage_range_mult * (high-low)/close`` at rebalance (stress/gap realism)
     slippage_range_mult: float = 0.25
@@ -180,7 +311,6 @@ class BacktestConfig:
     test_window: int = 126
     step_size: int = 126
     risk_free_rate: float = 0.045
-    # Fractional shares for backtester (mirrors RISK.fractional_shares for sim realism).
     fractional_shares: bool = True
 
 
@@ -206,11 +336,18 @@ EOD_CLOSE_BUFFER_MIN = 15
 # === Execution (transitional until regime defines exits) =====================
 @dataclass
 class ExecutionConfig:
-    """ATR trailing defaults; vol-bucket multipliers align with :meth:`StrategyOrchestrator.vol_position_score`."""
+    """Trailing exit ATR distances in live/main (distinct from STRATEGY.bucket_stops entry stops).
+
+    Operator levers:
+      default_stop_atr_mult — Default trailing stop as multiple of ATR.
+      default_take_profit_atr_mult — Default target distance as multiple of ATR (trailing path).
+      atr_mult_low_vol_bucket — Trailing multiplier when vol bucket is low third.
+      atr_mult_mid_vol_bucket — Trailing multiplier when vol bucket is middle third.
+      atr_mult_high_vol_bucket — Trailing multiplier when vol bucket is high third.
+    """
 
     default_stop_atr_mult: float = 1.0
     default_take_profit_atr_mult: float = 2.0
-    # Trailing stop ATR multiplier by vol rank bucket (low / mid / high thirds)
     atr_mult_low_vol_bucket: float = 2.5
     atr_mult_mid_vol_bucket: float = 2.0
     atr_mult_high_vol_bucket: float = 1.5

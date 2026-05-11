@@ -50,17 +50,20 @@ def test_hmm_zscore_window():
 
 def test_strategy_allocations_in_unit_interval():
     s = config.STRATEGY
+    alloc = s.allocation
     for name in (
         "low_vol_allocation",
         "mid_vol_allocation_trend",
         "mid_vol_allocation_no_trend",
         "high_vol_allocation",
-        "uncertainty_size_mult",
+        "crash_allocation",
     ):
-        v = getattr(s, name)
+        v = getattr(alloc, name)
         assert 0 < v <= 1.0
-    assert s.low_vol_leverage >= 1.0
-    assert 0 < s.rebalance_threshold <= 1.0
+    u = float(s.orchestrator_uncertainty.uncertainty_size_mult)
+    assert 0 < u <= 1.0
+    assert s.leverage.low_vol_leverage >= 1.0
+    assert 0 < s.rebalance.rebalance_threshold <= 1.0
 
 
 def test_risk_bounds():

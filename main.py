@@ -477,15 +477,16 @@ class TradingSystem:
         else:
             mult = float(ex.atr_mult_mid_vol_bucket)
 
+        atr_win = int(config.STRATEGY.indicators.atr_window)
         for sym, pos in self.position_manager.positions.items():
             bars = self.bar_history.get(sym)
-            if bars is None or len(bars) < 20:
+            if bars is None or len(bars) < max(20, atr_win + 1):
                 continue
             atr = AverageTrueRange(
                 high=bars["high"].astype(float),
                 low=bars["low"].astype(float),
                 close=bars["close"].astype(float),
-                window=14,
+                window=atr_win,
             ).average_true_range().iloc[-1]
             if pd.isna(atr):
                 continue

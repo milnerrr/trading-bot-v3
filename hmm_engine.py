@@ -531,7 +531,7 @@ class VolatilityHmmEngine:
                     )
 
         if flick:
-            mult *= float(STRATEGY.uncertainty_size_mult)
+            mult *= float(STRATEGY.orchestrator_uncertainty.uncertainty_size_mult)
 
         prob_out = float(probs_semantic[output_id]) if output_id < len(probs_semantic) else 0.0
         rs = RegimeState(
