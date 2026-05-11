@@ -1,15 +1,15 @@
 # Trading Bot v3
 
-Production-oriented **US equities** bot: **Alpaca** execution, **Gaussian HMM** volatility regimes (`hmm_engine.py`), **`StrategyOrchestrator`** allocation signals (`core/regime_strategies.py`), **`RiskManager`** + **`CircuitBreaker`** (`risk_manager.py`), and a **websocket-driven** runtime in **`main.py`** (`TradingSystem`: 5-minute bars and quotes via **`data/market_data.py`** / **`MarketDataClient`**, bar queue event loop — not an APScheduler-based live loop). Legacy FinBERT / sentiment / confluence code is **archived** under [`archive/legacy_pre_regime/`](archive/legacy_pre_regime/) and is not the live path.
+Production-oriented **US equities** bot: **Alpaca** execution, **Gaussian HMM** volatility regimes (`hmm_engine.py`), **`StrategyOrchestrator`** allocation signals (`core/regime_strategies.py`), **`RiskManager`** + **`CircuitBreaker`** (`risk_manager.py`), and a **websocket-driven** runtime in **`main.py`** (`TradingSystem`: 5-minute bars and quotes via **`data/market_data.py`** / **`MarketDataClient`** for **strategy** inputs; **HMM** features are **daily**, aligned with training — bar queue event loop, not an APScheduler-based live loop). Legacy FinBERT / sentiment / confluence code is **archived** under [`archive/legacy_pre_regime/`](archive/legacy_pre_regime/) and is not the live path.
 
 ## Stack
 
 - **Broker / data:** Alpaca (`alpaca-py`), paper or live via **`TRADING_MODE`** and `.env` keys; optional **`ALPACA_DATA_FEED`** and data-key overrides per **`.env.example`**
-- **Regime:** Train/load **`data/models/volatility_hmm.pkl`**, online updates from **`data/feature_engineering.py`**
+- **Regime:** Train/load **`data/models/volatility_hmm.pkl`** (plus **`volatility_hmm.meta.json`** after training), **daily** features only for HMM inference so training and live paths match. The model is fit on a **single macro proxy** symbol (`config.HMM.training_symbol`, default **SPY**); that regime label is shared across the full `BROKER.symbols` watchlist unless you add per-symbol engines later. Online updates from **`data/feature_engineering.py`**
 - **Risk:** Drawdown tiers, position limits, **`validate_signal`** — see **`config.RISK`**
 - **Execution:** **`broker/order_executor.py`** (limit-first entry, optional market retry; bracket and stop helpers)
 - **Positions:** **`broker/position_manager.py`** (startup sync, trade stream)
-- **Telemetry:** SQLite journal (`logger.py` → **`data/trades.db`**), **`monitoring/`** (structured logs, optional **`EventNotifier`**, **`dashboard_state.json`**)
+- **Telemetry:** SQLite journal (`logger.py` → **`data/trades.db`**), **`monitoring/`** (structured logs, optional **`EventNotifier`**, **`dashboard_state.json`**). The **`bot.assessment`** logger (`assessment_logger` in **`main.py`**) records high-level approve/reject decisions alongside the main file logs.
 - **Backtest CLI:** **`python main.py --backtest`** → walk-forward / stress / compare flags
 
 ## Setup

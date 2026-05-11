@@ -67,6 +67,7 @@ class RichDashboardState:
     regime: str = "UNKNOWN"
     probability: float = 0.0
     stability_bars: int = 0
+    flicker_change_count: int = 0
     flicker_rate: float = 0.0
     flicker_window: int = 20
     equity: float = 0.0
@@ -97,7 +98,9 @@ class TradingDashboard:
         regime_line = Text()
         regime_line.append(f"{s.regime} ({s.probability:.0%})", style="bold cyan")
         regime_line.append(f" | Stability: {s.stability_bars} bars")
-        regime_line.append(f" | Flicker: {s.flicker_rate:.0f}/{s.flicker_window}")
+        regime_line.append(
+            f" | Flicker: {s.flicker_change_count} chg / {s.flicker_window} (rate={s.flicker_rate:.2%})"
+        )
 
         portfolio = Table.grid(expand=True)
         portfolio.add_row(f"Equity: ${s.equity:,.2f} | Daily: ${s.daily_pnl:,.2f} ({s.daily_pnl_pct:+.2%})")
@@ -166,5 +169,6 @@ def read_dashboard_state(path: str) -> RichDashboardState:
         return RichDashboardState()
     data = json.loads(p.read_text(encoding="utf-8"))
     data.pop("updated_at", None)
+    data.setdefault("flicker_change_count", 0)
     return RichDashboardState(**data)
 

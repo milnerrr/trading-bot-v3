@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import pickle
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -140,6 +142,7 @@ class VolatilityHmmEngine:
         self._confirmed_streak_bars: int = 0
         self._raw_history: List[int] = []
         self._confirmed_changed_flag: bool = False
+        self._last_fit_sample_count: int = 0
 
     # ------------------------------------------------------------------
     # Training
@@ -149,16 +152,22 @@ class VolatilityHmmEngine:
         self,
         X: np.ndarray,
         log_returns_1d: np.ndarray,
+        *,
+        min_train_bars_override: Optional[int] = None,
     ) -> "VolatilityHmmEngine":
         """Fit best HMM by BIC. ``X`` is (n_samples, n_features) without NaNs.
 
         ``log_returns_1d`` same length rows for causal labelling of states by mean return.
+
+        ``min_train_bars_override`` lowers the minimum row count (e.g. walk-forward IS windows)
+        without mutating global ``config.HMM.min_model_train_bars``.
         """
         if len(X) != len(log_returns_1d):
             raise ValueError("X and log_returns_1d must have same length.")
-        min_bars = HMM_CFG.min_model_train_bars
+        min_bars = int(min_train_bars_override) if min_train_bars_override is not None else int(HMM_CFG.min_model_train_bars)
         if len(X) < min_bars:
             raise ValueError(f"Need at least {min_bars} samples to train; got {len(X)}.")
+        self._last_fit_sample_count = int(len(X))
 
         self.n_features_ = X.shape[1]
         best_global: Tuple[float, GaussianHMM, int, Dict[str, Any]] | None = None
@@ -402,23 +411,22 @@ class VolatilityHmmEngine:
         a = np.array(self.model_.transmat_, dtype=float)
         return a[np.ix_(ord_, ord_)]
 
+    def get_regime_flicker_change_count(self) -> int:
+        """Raw filtered regime **changes** within the trailing ``flicker_window`` (integer count)."""
+        return int(self._flicker_change_count())
+
+    def get_regime_flicker_rate_per_window(self) -> float:
+        """Changes per bar slot in the flicker window (``count / flicker_window``)."""
+        w = max(int(HMM_CFG.flicker_window), 1)
+        return float(self.get_regime_flicker_change_count()) / float(w)
+
     def get_regime_flicker_rate(self) -> float:
-        """Number of raw filtered regime **changes** within the trailing flicker window."""
-        w = int(HMM_CFG.flicker_window)
-        hist = self._raw_history[-w:]
-        if len(hist) < 2:
-            return 0.0
-        changes = sum(1 for i in range(1, len(hist)) if hist[i] != hist[i - 1])
-        return float(changes)
+        """Backward-compatible alias — returns the same value as :meth:`get_regime_flicker_change_count` (not a bounded rate)."""
+        return float(self.get_regime_flicker_change_count())
 
     def is_flickering(self) -> bool:
-        w = int(HMM_CFG.flicker_window)
         thr = int(HMM_CFG.flicker_threshold)
-        hist = self._raw_history[-w:]
-        if len(hist) < 2:
-            return False
-        changes = sum(1 for i in range(1, len(hist)) if hist[i] != hist[i - 1])
-        return changes > thr
+        return self._flicker_change_count() > thr
 
     def detect_regime_change(self) -> bool:
         """True only when **confirmed** regime differs from previously confirmed regime."""
@@ -456,7 +464,7 @@ class VolatilityHmmEngine:
             logger.warning(
                 "Regime instability: flicker_window=%d change_count=%.0f > threshold=%d — uncertainty sizing",
                 HMM_CFG.flicker_window,
-                self.get_regime_flicker_rate(),
+                self.get_regime_flicker_change_count(),
                 HMM_CFG.flicker_threshold,
             )
 
@@ -587,11 +595,53 @@ class VolatilityHmmEngine:
             "training_meta": self._training_meta,
             "regime_infos": self._regime_infos,
             "n_features": self.n_features_,
+            "filter_state": {
+                "confirmed_semantic": self._confirmed_semantic,
+                "candidate_semantic": self._candidate_semantic,
+                "candidate_streak": int(self._candidate_streak),
+                "confirmed_streak_bars": int(self._confirmed_streak_bars),
+                "raw_history": list(self._raw_history[-5000:]),
+            },
         }
         with open(dir_, "wb") as f:
             pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
         logger.info("Saved HMM artefact to %s", dir_)
+        self._write_meta_json(dir_)
         return dir_
+
+    def _write_meta_json(self, pkl_path: str) -> None:
+        meta_path = f"{os.path.splitext(pkl_path)[0]}.meta.json"
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        commit = ""
+        try:
+            commit = subprocess.check_output(
+                ["git", "-C", root, "rev-parse", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            ).strip()
+        except Exception:
+            commit = ""
+        doc = {
+            "training_date_utc": self._training_meta.get("training_date"),
+            "n_components": self._training_meta.get("n_components"),
+            "n_features": self._training_meta.get("n_features"),
+            "bic_selected": self._training_meta.get("bic_selected"),
+            "log_likelihood": self._training_meta.get("log_likelihood"),
+            "bic_by_component": {str(k): {"bic": v[0], "init": v[1]} for k, v in self._bic_by_component.items()},
+            "bic_table_all": {str(k): [float(x) for x in vals] for k, vals in self._bic_log_all.items()},
+            "labels": list(self._training_meta.get("labels", []) or []),
+            "feature_engine_mode": getattr(HMM_CFG, "feature_engine_mode", "full"),
+            "training_timeframe": getattr(HMM_CFG, "training_timeframe", "1Day"),
+            "git_commit": commit,
+            "saved_model_path": pkl_path,
+        }
+        try:
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(doc, f, indent=2, default=str)
+            logger.info("Wrote HMM metadata %s", meta_path)
+        except Exception as exc:
+            logger.warning("Could not write HMM meta json: %s", exc)
 
     @classmethod
     def load(cls, path: str) -> "VolatilityHmmEngine":
@@ -605,8 +655,21 @@ class VolatilityHmmEngine:
         eng._training_meta = payload["training_meta"]
         eng._regime_infos = payload["regime_infos"]
         eng.n_features_ = int(payload["n_features"])
-        eng.reset_filter_state()
+        fs = payload.get("filter_state")
+        if isinstance(fs, dict):
+            eng._restore_filter_state(fs)
+        else:
+            eng.reset_filter_state()
         return eng
+
+    def _restore_filter_state(self, fs: Dict[str, Any]) -> None:
+        self._confirmed_semantic = fs.get("confirmed_semantic")
+        self._candidate_semantic = fs.get("candidate_semantic")
+        self._candidate_streak = int(fs.get("candidate_streak") or 0)
+        self._confirmed_streak_bars = int(fs.get("confirmed_streak_bars") or 0)
+        rh = fs.get("raw_history") or []
+        self._raw_history = [int(x) for x in rh] if rh else []
+        self._confirmed_changed_flag = False
 
 
 def train_hmm(
@@ -615,8 +678,11 @@ def train_hmm(
     **kwargs: Any,
 ) -> VolatilityHmmEngine:
     """Convenience: train engine and return instance."""
+    fit_kw: Dict[str, Any] = {}
+    if "min_train_bars_override" in kwargs:
+        fit_kw["min_train_bars_override"] = int(kwargs.pop("min_train_bars_override"))
     eng = VolatilityHmmEngine(**kwargs)
-    eng.fit(X, log_returns_1d)
+    eng.fit(X, log_returns_1d, **fit_kw)
     return eng
 
 

@@ -20,10 +20,65 @@ from hmm_engine import REGIME_LABELS_BY_COUNT, RegimeInfo, RegimeState
 logger = logging.getLogger(__name__)
 
 _UNCERTAINTY_NOTE = "[UNCERTAINTY - size halved]"
+_SHOCK_NOTE = "[SHOCK - defensive cap]"
+
+# Semantic labels that force the defensive bucket regardless of vol-rank mapping.
+DEFENSIVE_LABELS = frozenset({"CRASH", "STRONG_BEAR", "BEAR"})
+CRASH_LABELS = frozenset({"CRASH", "STRONG_BEAR"})
+
+
+def detect_shock(bars: pd.DataFrame, cfg: Any) -> Dict[str, Any]:
+    """Detect intra-bar / short-window shock on raw OHLCV.
+
+    Returns dict with ``triggered`` bool plus the individual flags and the magnitudes
+    so callers can log / test the trigger that fired.
+    """
+    out: Dict[str, Any] = {
+        "triggered": False,
+        "neg_return": False,
+        "range_spike": False,
+        "vol_ratio_spike": False,
+        "last_return": 0.0,
+        "last_range_pct": 0.0,
+        "vol_ratio": 0.0,
+    }
+    if bars is None or len(bars) < 2:
+        return out
+    c = _col(bars, "close")
+    h = _col(bars, "high")
+    low = _col(bars, "low")
+    last_close = float(c.iloc[-1])
+    prev_close = float(c.iloc[-2])
+    last_ret = (last_close - prev_close) / prev_close if prev_close > 0 else 0.0
+    last_range_pct = (float(h.iloc[-1]) - float(low.iloc[-1])) / last_close if last_close > 0 else 0.0
+    out["last_return"] = float(last_ret)
+    out["last_range_pct"] = float(last_range_pct)
+
+    if last_ret <= float(cfg.shock_return_threshold):
+        out["neg_return"] = True
+    if last_range_pct >= float(cfg.shock_range_threshold):
+        out["range_spike"] = True
+
+    short_n = int(cfg.shock_vol_window_short)
+    long_n = int(cfg.shock_vol_window_long)
+    if len(c) > long_n + 1:
+        rets = c.pct_change().dropna()
+        if len(rets) >= long_n:
+            short_std = float(rets.iloc[-short_n:].std(ddof=0))
+            long_std = float(rets.iloc[-long_n:].std(ddof=0))
+            if long_std > 0:
+                ratio = short_std / long_std
+                out["vol_ratio"] = float(ratio)
+                if ratio >= float(cfg.shock_vol_ratio_threshold):
+                    out["vol_ratio_spike"] = True
+
+    out["triggered"] = bool(out["neg_return"] or out["range_spike"] or out["vol_ratio_spike"])
+    return out
 
 
 class Direction(str, Enum):
     LONG = "LONG"
+    SHORT = "SHORT"
     FLAT = "FLAT"
 
 
@@ -126,8 +181,14 @@ class LowVolBullStrategy(BaseStrategy):
         stop = float(max(stop_from_price, stop_from_ema))
 
         conf = self._base_confidence(regime_state)
-        alloc = float(self.cfg.low_vol_allocation)
-        lev = float(self.cfg.low_vol_leverage)
+        alloc = min(float(self.cfg.low_vol_allocation), 1.0)
+        lev_req = float(self.cfg.low_vol_leverage)
+        allow_lev = bool(getattr(self.cfg, "allow_low_vol_leverage", False))
+        min_conf_for_lev = float(getattr(self.cfg, "leverage_min_confidence", 0.75))
+        if allow_lev and conf >= min_conf_for_lev and lev_req > 1.0:
+            lev = lev_req
+        else:
+            lev = 1.0
         reason = (
             f"{self.name}: low-vol bucket — alloc={alloc:.0%}, lev={lev}x; "
             f"stop=max(px-3ATR, EMA50-0.5ATR)={stop:.4f}"
@@ -196,10 +257,10 @@ class MidVolCautiousStrategy(BaseStrategy):
         px = float(c.iloc[-1])
         trend_ok = px > ema50
         if trend_ok:
-            alloc = float(self.cfg.mid_vol_allocation_trend)
+            alloc = min(float(self.cfg.mid_vol_allocation_trend), 1.0)
             reason_extra = "trend intact (px>EMA50)"
         else:
-            alloc = float(self.cfg.mid_vol_allocation_no_trend)
+            alloc = min(float(self.cfg.mid_vol_allocation_no_trend), 1.0)
             reason_extra = "trend weak (px<=EMA50)"
         lev = 1.0
         stop = float(ema50 - 0.5 * atr)
@@ -247,7 +308,7 @@ class HighVolDefensiveStrategy(BaseStrategy):
         atr = _atr14(h, low, c).iloc[-1]
         ema50 = float(_ema50(c).iloc[-1])
         px = float(c.iloc[-1])
-        alloc = float(self.cfg.high_vol_allocation)
+        alloc = min(float(self.cfg.high_vol_allocation), 1.0)
         lev = 1.0
         stop = float(ema50 - 1.0 * atr)
         conf = self._base_confidence(regime_state)
@@ -361,6 +422,14 @@ class StrategyOrchestrator:
     def strategy_for_regime(self, regime_id: int) -> Optional[BaseStrategy]:
         return self._regime_id_to_strategy.get(int(regime_id))
 
+    def strategy_for_state(self, regime_state: RegimeState) -> Optional[BaseStrategy]:
+        """Resolve strategy by semantic label first (deterministic for CRASH/STRONG_BEAR/BEAR),
+        falling back to vol-rank mapping for other regimes."""
+        label = (regime_state.label or "").upper()
+        if label in DEFENSIVE_LABELS:
+            return self._high
+        return self.strategy_for_regime(regime_state.state_id)
+
     def vol_position_score(self, regime_id: int) -> float:
         """0 = lowest vol regime, 1 = highest vol regime (by ``expected_volatility`` sort)."""
         n = len(self._regime_infos)
@@ -383,10 +452,13 @@ class StrategyOrchestrator:
         """Produce one signal per symbol; applies confidence/flicker uncertainty overlay."""
         out: List[Signal] = []
         regime_name = regime_state.label
-        strat = self.strategy_for_regime(regime_state.state_id)
+        strat = self.strategy_for_state(regime_state)
         if strat is None:
             logger.warning("No strategy mapping for regime_id=%s", regime_state.state_id)
             return out
+
+        label = (regime_state.label or "").upper()
+        is_crash_label = label in CRASH_LABELS
 
         uncertain = (
             is_flickering
@@ -402,6 +474,8 @@ class StrategyOrchestrator:
             if sig is None:
                 continue
 
+            shock = detect_shock(df, self.strategy_cfg)
+            sig = self._apply_defensive_overlays(sig, regime_state, shock, is_crash_label)
             sig = self._apply_uncertainty(sig, uncertain, regime_state)
             sig = self._apply_rebalance_gate(sym, sig, current_allocations_pct)
 
@@ -413,6 +487,38 @@ class StrategyOrchestrator:
         if 0 <= sid < len(regime_state.state_probabilities):
             return float(regime_state.state_probabilities[sid])
         return float(regime_state.probability)
+
+    def _apply_defensive_overlays(
+        self,
+        sig: Signal,
+        regime_state: RegimeState,
+        shock: Dict[str, Any],
+        is_crash_label: bool,
+    ) -> Signal:
+        """Cap exposure and force lev=1 on shock or CRASH/STRONG_BEAR labels.
+
+        Runs *before* uncertainty halving so the cap composes with that downstream.
+        """
+        sig.metadata = dict(sig.metadata)
+        sig.metadata["shock"] = dict(shock)
+
+        if is_crash_label:
+            crash_cap = float(getattr(self.strategy_cfg, "crash_allocation", 0.20))
+            if float(sig.position_size_pct) > crash_cap:
+                sig.position_size_pct = crash_cap
+            sig.leverage = 1.0
+            sig.metadata["crash_label_cap_applied"] = True
+            sig.reasoning = f"{sig.reasoning} | CRASH/STRONG_BEAR cap={crash_cap:.0%}"
+
+        if shock.get("triggered"):
+            cap = float(getattr(self.strategy_cfg, "shock_defensive_cap", 0.50))
+            if float(sig.position_size_pct) > cap:
+                sig.position_size_pct = cap
+            sig.leverage = 1.0
+            sig.metadata["shock_cap_applied"] = True
+            if _SHOCK_NOTE not in sig.reasoning:
+                sig.reasoning = f"{sig.reasoning} {_SHOCK_NOTE} cap={cap:.0%}"
+        return sig
 
     def _apply_uncertainty(self, sig: Signal, uncertain: bool, regime_state: RegimeState) -> Signal:
         """Apply HMM path sizing (transition/flicker), then orchestrator uncertainty halve + lev 1.0."""
@@ -468,6 +574,9 @@ __all__ = [
     "HighVolDefensiveStrategy",
     "StrategyOrchestrator",
     "allocation_delta_exceeds_rebalance",
+    "detect_shock",
+    "DEFENSIVE_LABELS",
+    "CRASH_LABELS",
     "LABEL_TO_STRATEGY",
     "CrashDefensiveStrategy",
     "BearTrendStrategy",

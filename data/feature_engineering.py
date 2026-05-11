@@ -95,6 +95,20 @@ def compute_raw_hmm_features(ohlcv: pd.DataFrame) -> pd.DataFrame:
     return feats
 
 
+def compute_raw_hmm_features_gaussian_subset(ohlcv: pd.DataFrame) -> pd.DataFrame:
+    """Return-heavy / vol-shaped columns only (Gaussian HMM friendlier than bounded RSI/ADX)."""
+    full = compute_raw_hmm_features(ohlcv)
+    keep = [
+        "log_ret_1",
+        "log_ret_5",
+        "log_ret_20",
+        "realized_vol_20",
+        "vol_ratio_5_20",
+        "norm_atr_14",
+    ]
+    return full[[c for c in keep if c in full.columns]]
+
+
 def standardize_rolling_zscore(
     features: pd.DataFrame,
     window: int = 252,
@@ -114,14 +128,24 @@ def standardize_rolling_zscore(
 def build_hmm_feature_matrix(
     ohlcv: pd.DataFrame,
     zscore_window: int = 252,
+    *,
+    feature_engine_mode: str | None = None,
 ) -> tuple[pd.DataFrame, pd.Series]:
     """Return ``(Z, log_ret_1)`` with aligned indices.
 
     ``Z`` applies a single 252-bar rolling z-score to every raw feature (including
     multi-horizon log returns). ``log_ret_1`` is the raw one-period log return for
     labelling states by historical mean return (not fed to the HMM).
+
+    ``feature_engine_mode``: ``\"full\"`` (default) or ``\"gaussian_subset\"`` (see config ``HMM.feature_engine_mode``).
     """
-    raw = compute_raw_hmm_features(ohlcv)
+    from config import HMM as _HMM_CFG
+
+    mode = feature_engine_mode if feature_engine_mode is not None else getattr(_HMM_CFG, "feature_engine_mode", "full")
+    if mode == "gaussian_subset":
+        raw = compute_raw_hmm_features_gaussian_subset(ohlcv)
+    else:
+        raw = compute_raw_hmm_features(ohlcv)
     log_ret_1 = raw["log_ret_1"].copy()
     Z = standardize_rolling_zscore(raw, window=zscore_window)
     return Z, log_ret_1

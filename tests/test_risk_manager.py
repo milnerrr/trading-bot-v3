@@ -33,6 +33,7 @@ def _state(**overrides):
         "weekly_pnl": 0.0,
         "peak_equity": 100_000.0,
         "drawdown": 0.0,
+        "flicker_change_count": 0,
         "flicker_rate": 0.0,
         "daily_trades_count": 0,
         "recent_signals": [],
@@ -88,6 +89,17 @@ def test_circuit_breaker_peak_halt_writes_lock_and_rejects(tmp_path):
     assert "Peak drawdown halt active" in (decision.rejection_reason or "")
     assert (tmp_path / "trading_halted.lock").exists()
     notifier.notify_circuit_breaker.assert_called()
+
+
+def test_peak_equity_is_high_water_mark(tmp_path):
+    """Circuit breaker peak tier uses ``PortfolioState.peak_equity`` (high-water), not prior-day last_equity."""
+    notifier = MagicMock()
+    cb = CircuitBreaker(notifier=notifier, lock_file_path=str(tmp_path / "peak_halt.lock"))
+    rm = RiskManager(notifier=notifier, circuit_breaker=cb)
+    state = _state(equity=85_000.0, peak_equity=100_000.0)
+    decision = rm.validate_signal(_signal(), state)
+    assert decision.approved is False
+    assert "Peak" in (decision.rejection_reason or "")
 
 
 def test_leverage_forced_to_one_when_three_positions_open():

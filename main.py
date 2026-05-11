@@ -13,8 +13,9 @@ import traceback
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from queue import Empty, Queue
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 from ta.volatility import AverageTrueRange
 
@@ -86,6 +87,12 @@ class TradingSystem:
         self.pause_signals = False
         self.last_bar_received_at = datetime.now(timezone.utc)
         self.last_retrain_at: Optional[datetime] = None
+        self._persisted_peak_equity: float = 0.0
+        self._hmm_daily_bars: pd.DataFrame = pd.DataFrame()
+        self._hmm_last_closed_bar_ts: Optional[pd.Timestamp] = None
+        self._hmm_closed_bars_since_retrain: int = 0
+        self._last_halt_flatten_key: Optional[str] = None
+        self._hmm_consecutive_failures: int = 0
         self.bar_events: "Queue[Any]" = Queue()
         self.quote_cache: Dict[str, Any] = {}
         self.bar_history: Dict[str, pd.DataFrame] = {}
@@ -104,17 +111,17 @@ class TradingSystem:
             logger.warning("Market out of hours: no new entries until open")
             self.event_notifier.notify_api_lost("Market currently out of hours", self._monitoring_context())
 
-        logger.info("3) Loading/training HMM")
+        logger.info("3) Loading persisted state snapshot")
+        self._load_state_snapshot()
+
+        logger.info("4) Loading/training HMM")
         self._load_or_train_hmm()
 
-        logger.info("4) Initializing risk manager with Alpaca portfolio")
+        logger.info("5) Initializing risk manager with Alpaca portfolio")
         _ = self._build_portfolio_state()
 
-        logger.info("5) Initializing position tracker and syncing positions")
+        logger.info("6) Initializing position tracker and syncing positions")
         self.position_manager.sync_on_startup()
-
-        logger.info("6) Checking state snapshot")
-        self._load_state_snapshot()
 
         logger.info("7) Starting websocket market feeds")
         self._start_feeds()
@@ -173,12 +180,10 @@ class TradingSystem:
             self.monitoring_logger.log_alert("signals_paused_feed_drop", self._monitoring_context())
             return
 
-        features = self._compute_features(symbol)
-        if features is None:
-            return
-
         prev_regime = str(getattr(self.current_regime_state, "label", "unknown"))
-        regime_state = self._predict_regime(features)
+        self._merge_hmm_daily_tail_from_5m_if_applicable(symbol)
+        self._maybe_step_hmm_regime_daily_for_symbol(symbol)
+        regime_state = self.current_regime_state
         if regime_state is None:
             return
         new_regime = str(getattr(regime_state, "label", "unknown"))
@@ -225,7 +230,9 @@ class TradingSystem:
                 0,
                 {
                     "time": datetime.now(timezone.utc).strftime("%H:%M"),
-                    "symbol": sig.symbol,
+                    "timestamp": datetime.now(timezone.utc),
+                    "symbol": str(approved_signal.symbol),
+                    "direction": str(getattr(approved_signal.direction, "value", approved_signal.direction)),
                     "action": f"{result.status}",
                     "regime": getattr(regime_state, "label", "unknown"),
                 },
@@ -253,46 +260,222 @@ class TradingSystem:
         if self.dashboard:
             self._refresh_dashboard(regime_state, signals)
 
-    def _compute_features(self, symbol: str) -> Optional[pd.DataFrame]:
-        bars = self.bar_history.get(symbol)
-        if bars is None or len(bars) < max(config.HMM.min_train_bars, 260):
+    def _hmm_symbol(self) -> str:
+        return str(getattr(config.HMM, "training_symbol", "SPY") or "SPY").upper()
+
+    def _refresh_hmm_daily_history_from_market(self) -> None:
+        from alpaca.data.timeframe import TimeFrame
+
+        sym = self._hmm_symbol()
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=1600)
+        try:
+            bars = self.market_data.get_historical_bars(symbol=sym, timeframe=TimeFrame.Day, start=start, end=end)
+            self._hmm_daily_bars = bars.copy() if bars is not None and not bars.empty else pd.DataFrame()
+            if not self._hmm_daily_bars.empty and self._hmm_daily_bars.index.tz is None:
+                self._hmm_daily_bars.index = self._hmm_daily_bars.index.tz_localize(timezone.utc)
+        except Exception as exc:
+            logger.warning("HMM daily history fetch failed: %s", exc)
+            self._hmm_daily_bars = pd.DataFrame()
+
+    def _merge_hmm_daily_tail_from_5m_if_applicable(self, symbol: str) -> None:
+        if symbol.upper() != self._hmm_symbol():
+            return
+        intraday = self.bar_history.get(symbol)
+        if intraday is None or intraday.empty or self._hmm_daily_bars is None or self._hmm_daily_bars.empty:
+            return
+        idx = intraday.index
+        day_anchor = pd.Timestamp(idx[-1]).tz_convert(timezone.utc).normalize()
+        norm_idx = pd.DatetimeIndex(idx).tz_convert(timezone.utc).normalize()
+        same = intraday.loc[norm_idx == day_anchor]
+        if same.empty:
+            return
+        o = float(same["open"].iloc[0])
+        h = float(same["high"].astype(float).max())
+        low = float(same["low"].astype(float).min())
+        c = float(same["close"].iloc[-1])
+        v = float(same["volume"].astype(float).sum())
+        tail_ts = pd.Timestamp(same.index[-1]).tz_convert(timezone.utc).normalize()
+        partial = pd.DataFrame([[o, h, low, c, v]], columns=["open", "high", "low", "close", "volume"], index=[tail_ts])
+        hist = self._hmm_daily_bars.copy()
+        if hist.index.tz is None:
+            hist.index = hist.index.tz_localize(timezone.utc)
+        hist = hist[hist.index.normalize() != tail_ts]
+        self._hmm_daily_bars = pd.concat([hist, partial]).sort_index()
+
+    def _clean_daily_hmm_features(self) -> Optional[pd.DataFrame]:
+        if self._hmm_daily_bars is None or self._hmm_daily_bars.empty:
             return None
-        z, lr = build_hmm_feature_matrix(bars, zscore_window=config.HMM.feature_zscore_window)
+        z, lr = build_hmm_feature_matrix(
+            self._hmm_daily_bars,
+            zscore_window=config.HMM.feature_zscore_window,
+        )
         clean_z, _ = dropna_features_and_return(z, lr)
-        if clean_z.empty:
+        return clean_z if not clean_z.empty else None
+
+    def _next_closed_daily_feature_row(self) -> Optional[Tuple[np.ndarray, pd.Timestamp]]:
+        clean_z = self._clean_daily_hmm_features()
+        if clean_z is None or len(clean_z) < 1:
             return None
-        return clean_z
+        now_norm = pd.Timestamp(datetime.now(timezone.utc)).normalize()
+        last_idx = clean_z.index[-1]
+        last_ts = pd.Timestamp(last_idx)
+        if last_ts.tzinfo is None:
+            last_ts = last_ts.tz_localize(timezone.utc)
+        else:
+            last_ts = last_ts.tz_convert(timezone.utc)
+        last_norm = last_ts.normalize()
+        if last_norm < now_norm or len(clean_z) == 1:
+            ts = pd.Timestamp(clean_z.index[-1])
+            row = clean_z.iloc[-1].to_numpy(dtype=float)
+        else:
+            if len(clean_z) < 2:
+                return None
+            ts = pd.Timestamp(clean_z.index[-2])
+            row = clean_z.iloc[-2].to_numpy(dtype=float)
+        if ts.tzinfo is None:
+            ts = ts.tz_localize(timezone.utc)
+        else:
+            ts = ts.tz_convert(timezone.utc)
+        if self._hmm_last_closed_bar_ts is not None:
+            prev = pd.Timestamp(self._hmm_last_closed_bar_ts)
+            if prev.tzinfo is None:
+                prev = prev.tz_localize(timezone.utc)
+            else:
+                prev = prev.tz_convert(timezone.utc)
+            if ts <= prev:
+                return None
+        return row, ts
+
+    def _maybe_step_hmm_regime_daily_for_symbol(self, symbol: str) -> bool:
+        if self.hmm is None or symbol.upper() != self._hmm_symbol():
+            return False
+        tup = self._next_closed_daily_feature_row()
+        if tup is None:
+            return False
+        x, ts = tup
+        if not np.all(np.isfinite(x)):
+            self._register_hmm_inference_skip("non_finite_daily_features")
+            return False
+        try:
+            regime = self.hmm.update_online(x)
+            self.current_regime_state = regime
+            self._hmm_last_closed_bar_ts = ts
+            self._hmm_closed_bars_since_retrain += 1
+            self._hmm_consecutive_failures = 0
+            return True
+        except Exception as exc:
+            self._register_hmm_inference_skip(str(exc))
+            logger.error("HMM update_online failed: %s", exc)
+            return False
+
+    def _register_hmm_inference_skip(self, reason: str) -> None:
+        self._hmm_consecutive_failures += 1
+        try:
+            ctx = self._monitoring_context()
+        except Exception:
+            ctx = MonitoringContext(regime="unknown", probability=0.0, equity=0.0, positions=0, daily_pnl=0.0)
+        self.monitoring_logger.log_alert(
+            "hmm_error_skip_signals",
+            ctx,
+            event_payload={"reason": reason, "consecutive": self._hmm_consecutive_failures},
+        )
+        if self._hmm_consecutive_failures >= 3:
+            self.pause_signals = True
+            logger.warning("HMM: pausing new signals after repeated inference failures")
+
+    def _prime_hmm_online_from_daily_history(self) -> None:
+        if self.hmm is None:
+            return
+        clean_z = self._clean_daily_hmm_features()
+        if clean_z is None or clean_z.empty:
+            return
+        now_norm = pd.Timestamp(datetime.now(timezone.utc)).normalize()
+        last_ts = pd.Timestamp(clean_z.index[-1])
+        if last_ts.tzinfo is None:
+            last_ts = last_ts.tz_localize(timezone.utc)
+        else:
+            last_ts = last_ts.tz_convert(timezone.utc)
+        if last_ts.normalize() >= now_norm and len(clean_z) >= 2:
+            closed = clean_z.iloc[:-1]
+        else:
+            closed = clean_z
+        rs = None
+        for i in range(len(closed)):
+            row = closed.iloc[i].to_numpy(dtype=float)
+            if not np.all(np.isfinite(row)):
+                continue
+            rs = self.hmm.update_online(row)
+        if rs is not None:
+            self.current_regime_state = rs
+        if len(closed):
+            self._hmm_last_closed_bar_ts = pd.Timestamp(closed.index[-1])
+        self._hmm_consecutive_failures = 0
+
+    def _halt_latch_key(self, status: Any) -> str:
+        parts: List[str] = []
+        if getattr(status, "daily_halt_active", False):
+            parts.append("daily_halt")
+        if getattr(status, "weekly_halt_active", False):
+            parts.append("weekly_halt")
+        if getattr(status, "peak_halt_active", False):
+            parts.append("peak_halt")
+        return "|".join(sorted(parts)) if parts else ""
+
+    def _compute_features(self, symbol: str) -> Optional[pd.DataFrame]:
+        """Standardized HMM features from **daily** bars (same timeframe as training). ``symbol`` ignored."""
+        _ = symbol
+        return self._clean_daily_hmm_features()
 
     def _predict_regime(self, features: pd.DataFrame) -> Optional[Any]:
+        """Forward one row; returns ``None`` on failure (no stale regime). Tests / tools only."""
         if self.hmm is None:
             return None
         try:
             x_last = features.to_numpy(dtype=float)[-1]
+            if not np.all(np.isfinite(x_last)):
+                self._register_hmm_inference_skip("non_finite_features")
+                return None
             regime = self.hmm.update_online(x_last)
             self.current_regime_state = regime
+            self._hmm_consecutive_failures = 0
             return regime
         except Exception as exc:
-            logger.error("HMM error; holding current regime: %s", exc)
-            self.monitoring_logger.log_alert("hmm_error_hold_regime", self._monitoring_context(), event_payload={"error": str(exc)})
-            return self.current_regime_state
+            logger.error("HMM error: %s", exc)
+            self._register_hmm_inference_skip(str(exc))
+            return None
 
     def _run_circuit_breaker_check(self, regime_state: Any) -> None:
         state = self._build_portfolio_state()
         status = self.risk_manager.circuit_breaker.check(state, hmm_regime=getattr(regime_state, "label", "unknown"))
-        if status.halt_active and not self.dry_run:
-            logger.warning("Circuit breaker halt active; flattening positions")
-            self.event_notifier.notify_circuit_breaker("halt_active", state.drawdown, self._monitoring_context())
-            self.order_executor.close_all_positions()
+        if not status.halt_active:
+            self._last_halt_flatten_key = None
+            return
+        if self.dry_run:
+            return
+        key = self._halt_latch_key(status)
+        if not key:
+            return
+        if self._last_halt_flatten_key == key:
+            return
+        self._last_halt_flatten_key = key
+        logger.warning("Circuit breaker halt active; flattening positions (tier=%s)", key)
+        self.event_notifier.notify_circuit_breaker("halt_active", state.drawdown, self._monitoring_context())
+        self.order_executor.close_all_positions()
 
     def _update_trailing_stops(self, regime_state: Any) -> None:
         if self.dry_run:
             return
-        mult = 2.5
-        reg = str(getattr(regime_state, "label", "")).lower()
-        if "high" in reg or "crash" in reg:
-            mult = 1.5
-        elif "mid" in reg or "neutral" in reg:
-            mult = 2.0
+        orch = self.strategy or StrategyOrchestrator(list(self.hmm._regime_infos))  # type: ignore[union-attr]
+        rid = int(getattr(regime_state, "state_id", 0))
+        score = float(orch.vol_position_score(rid))
+        ex = config.EXECUTION
+        if score <= 1.0 / 3.0:
+            mult = float(ex.atr_mult_low_vol_bucket)
+        elif score >= 2.0 / 3.0:
+            mult = float(ex.atr_mult_high_vol_bucket)
+        else:
+            mult = float(ex.atr_mult_mid_vol_bucket)
 
         for sym, pos in self.position_manager.positions.items():
             bars = self.bar_history.get(sym)
@@ -306,9 +489,29 @@ class TradingSystem:
             ).average_true_range().iloc[-1]
             if pd.isna(atr):
                 continue
-            if pos.side == "long":
-                new_stop = float(pos.current_price) - (float(atr) * mult)
-                self.order_executor.modify_stop(sym, new_stop)
+            atr_f = float(atr)
+            px = float(pos.current_price)
+            if pos.side == "short":
+                new_stop = px + atr_f * mult
+            else:
+                new_stop = px - atr_f * mult
+            self.order_executor.modify_stop(sym, new_stop)
+
+        # Evaluate fractional soft stops against the latest mark prices. The
+        # executor closes any position whose stop is breached.
+        last_prices = {
+            sym: float(pos.current_price)
+            for sym, pos in self.position_manager.positions.items()
+            if float(getattr(pos, "current_price", 0.0) or 0.0) > 0
+        }
+        triggered = self.order_executor.evaluate_soft_stops(last_prices)
+        for sym, outcome in triggered.items():
+            if outcome == "closed":
+                self.monitoring_logger.log_alert(
+                    "soft_stop_triggered",
+                    self._monitoring_context(),
+                    event_payload={"symbol": sym, "price": last_prices.get(sym)},
+                )
 
     def _build_portfolio_state(self) -> PortfolioState:
         t0 = time.perf_counter()
@@ -322,8 +525,12 @@ class TradingSystem:
             )
             for p in self.position_manager.positions.values()
         ]
-        peak = float(getattr(account, "last_equity", account.equity))
         eq = float(account.equity)
+        self._persisted_peak_equity = max(float(self._persisted_peak_equity), eq)
+        peak = float(self._persisted_peak_equity)
+        flick_n = int(self.hmm.get_regime_flicker_change_count()) if self.hmm else 0
+        flick_w = max(int(config.HMM.flicker_window), 1)
+        flick_norm = float(flick_n) / float(flick_w)
         return PortfolioState(
             equity=eq,
             cash=float(account.cash),
@@ -334,9 +541,10 @@ class TradingSystem:
             peak_equity=peak,
             drawdown=max((peak - eq) / max(peak, 1e-9), 0.0),
             circuit_breaker_status=self.risk_manager.circuit_breaker.status,
-            flicker_rate=float(self.hmm.get_regime_flicker_rate() if self.hmm else 0.0),
+            flicker_change_count=flick_n,
+            flicker_rate=flick_norm,
             daily_trades_count=len(self.trade_logger.get_trades_today()),
-            recent_signals=[],
+            recent_signals=list(self.recent_signals),
         )
 
     def _current_allocations_pct(self) -> Dict[str, float]:
@@ -355,11 +563,17 @@ class TradingSystem:
             logger.info("Data feed recovered; resuming signal evaluation")
 
     def _maybe_weekly_retrain(self) -> None:
-        if self.last_retrain_at and (datetime.now(timezone.utc) - self.last_retrain_at) < timedelta(days=7):
+        now = datetime.now(timezone.utc)
+        wall_due = self.last_retrain_at is None or (now - self.last_retrain_at) >= timedelta(days=7)
+        bar_due = VolatilityHmmEngine.retrain_due(self._hmm_closed_bars_since_retrain)
+        if not wall_due and not bar_due:
             return
-        if self.last_retrain_at is None:
-            return
-        logger.info("Weekly retrain trigger")
+        logger.info("HMM retrain trigger wall_clock_due=%s bar_due=%s", wall_due, bar_due)
+        self.monitoring_logger.log_main(
+            "hmm_retrain_scheduled",
+            self._monitoring_context(),
+            event_payload={"wall_due": wall_due, "bar_due": bar_due, "bars_since": self._hmm_closed_bars_since_retrain},
+        )
         self._load_or_train_hmm(force_retrain=True)
 
     def _load_or_train_hmm(self, force_retrain: bool = False) -> None:
@@ -373,10 +587,27 @@ class TradingSystem:
         if not retrain:
             self.hmm = VolatilityHmmEngine.load(MODEL_PATH)
             self.strategy = StrategyOrchestrator(list(self.hmm._regime_infos))
-            logger.info("Loaded HMM model from %s", MODEL_PATH)
+            self.last_retrain_at = datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), tz=timezone.utc)
+            td = self.hmm._training_meta.get("training_date")
+            if td:
+                try:
+                    meta_dt = datetime.fromisoformat(str(td).replace("Z", "+00:00"))
+                    if meta_dt.tzinfo is None:
+                        meta_dt = meta_dt.replace(tzinfo=timezone.utc)
+                    self.last_retrain_at = max(self.last_retrain_at, meta_dt)
+                except ValueError:
+                    pass
+            logger.info("Loaded HMM model from %s (last_retrain_at=%s)", MODEL_PATH, self.last_retrain_at.isoformat())
+            self._hmm_closed_bars_since_retrain = 0
+            self._refresh_hmm_daily_history_from_market()
+            if self._hmm_last_closed_bar_ts is None:
+                self._prime_hmm_online_from_daily_history()
+            else:
+                self._maybe_step_hmm_regime_daily_for_symbol(self._hmm_symbol())
             return
 
-        symbol = config.WATCHLIST[0] if config.WATCHLIST else "SPY"
+        symbol = str(getattr(config.HMM, "training_symbol", "SPY") or "SPY").upper()
+        logger.info("Training HMM on daily bars for macro proxy symbol=%s", symbol)
         end = datetime.now(timezone.utc)
         required_clean_rows = int(config.HMM.min_model_train_bars)
         feature_warmup_rows = int(config.HMM.feature_zscore_window)
@@ -386,6 +617,7 @@ class TradingSystem:
         from alpaca.data.timeframe import TimeFrame
 
         bars = self.market_data.get_historical_bars(symbol=symbol, timeframe=TimeFrame.Day, start=start, end=end)
+        self._hmm_daily_bars = bars.copy() if bars is not None and not bars.empty else pd.DataFrame()
         z, lr = build_hmm_feature_matrix(bars, zscore_window=config.HMM.feature_zscore_window)
         clean_z, clean_lr = dropna_features_and_return(z, lr)
         if len(clean_z) < config.HMM.min_model_train_bars:
@@ -395,6 +627,9 @@ class TradingSystem:
         self.hmm.save(MODEL_PATH)
         self.strategy = StrategyOrchestrator(list(self.hmm._regime_infos))
         self.last_retrain_at = datetime.now(timezone.utc)
+        self._hmm_closed_bars_since_retrain = 0
+        self._hmm_last_closed_bar_ts = None
+        self._prime_hmm_online_from_daily_history()
         logger.info("Trained and saved HMM model")
         self.event_notifier.notify_hmm_retrained(MODEL_PATH, self._monitoring_context())
 
@@ -432,9 +667,12 @@ class TradingSystem:
             "saved_at": datetime.now(timezone.utc).isoformat(),
             "dry_run": self.dry_run,
             "pause_signals": self.pause_signals,
+            "peak_equity": float(self._persisted_peak_equity),
+            "hmm_last_closed_bar_ts": self._hmm_last_closed_bar_ts.isoformat() if self._hmm_last_closed_bar_ts is not None else None,
             "current_regime": asdict(self.current_regime_state) if self.current_regime_state is not None else None,
             "positions": {k: asdict(v) for k, v in self.position_manager.positions.items()},
             "circuit_breakers": self.risk_manager.circuit_breaker.get_history(),
+            "soft_stops": dict(getattr(self.order_executor, "soft_stops", {}) or {}),
         }
         with open(STATE_SNAPSHOT_PATH, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, default=str)
@@ -446,23 +684,38 @@ class TradingSystem:
         try:
             with open(STATE_SNAPSHOT_PATH, "r", encoding="utf-8") as f:
                 snap = json.load(f)
+            pe = snap.get("peak_equity")
+            if pe is not None:
+                self._persisted_peak_equity = max(float(self._persisted_peak_equity), float(pe))
+            soft_stops = snap.get("soft_stops") or {}
+            if isinstance(soft_stops, dict) and soft_stops:
+                self.order_executor.soft_stops.update(
+                    {str(k): dict(v) for k, v in soft_stops.items() if isinstance(v, dict)}
+                )
+                logger.info("Recovered %d soft stops from snapshot", len(self.order_executor.soft_stops))
+            hts = snap.get("hmm_last_closed_bar_ts")
+            if hts:
+                try:
+                    self._hmm_last_closed_bar_ts = pd.Timestamp(hts)
+                except Exception:
+                    pass
             logger.info("Recovered state snapshot from %s (saved_at=%s)", STATE_SNAPSHOT_PATH, snap.get("saved_at"))
         except Exception as exc:
             logger.warning("Failed to load state snapshot: %s", exc)
 
     def _refresh_dashboard(self, regime_state: Any, signals: List[Any]) -> None:
+        fc = int(self.hmm.get_regime_flicker_change_count()) if self.hmm else 0
         logger.info(
-            "[Dashboard] regime=%s confidence=%.3f flicker=%.0f positions=%d signals=%d",
+            "[Dashboard] regime=%s confidence=%.3f flicker_changes=%d positions=%d signals=%d",
             getattr(regime_state, "label", "unknown"),
             float(getattr(regime_state, "probability", 0.0)),
-            float(self.hmm.get_regime_flicker_rate() if self.hmm else 0.0),
+            fc,
             len(self.position_manager.positions),
             len(signals),
         )
-        flicker = float(self.hmm.get_regime_flicker_rate() if self.hmm else 0.0)
-        if flicker > float(config.HMM.flicker_threshold):
+        if fc > int(config.HMM.flicker_threshold):
             self.event_notifier.notify_flicker_exceeded(
-                flicker_rate=flicker,
+                flicker_rate=float(fc),
                 threshold=float(config.HMM.flicker_threshold),
                 ctx=self._monitoring_context(),
             )
@@ -502,11 +755,28 @@ class TradingSystem:
                     "holding": f"{int(p.holding_period_seconds // 3600)}h",
                 }
             )
+        fc = int(self.hmm.get_regime_flicker_change_count()) if self.hmm else 0
+        fw = max(int(config.HMM.flicker_window), 1)
+        hmm_trained = (
+            self.last_retrain_at.strftime("%Y-%m-%d %H:%M UTC")
+            if self.last_retrain_at is not None
+            else "loaded"
+        )
+        meta_p = os.path.splitext(MODEL_PATH)[0] + ".meta.json"
+        if os.path.isfile(meta_p):
+            try:
+                with open(meta_p, "r", encoding="utf-8") as mf:
+                    meta = json.load(mf)
+                if meta.get("training_date_utc"):
+                    hmm_trained = str(meta.get("training_date_utc"))[:19] + "Z"
+            except Exception:
+                pass
         state = RichDashboardState(
             regime=str(getattr(reg, "label", "UNKNOWN")),
             probability=float(getattr(reg, "probability", 0.0)),
             stability_bars=int(getattr(reg, "consecutive_bars", 0)),
-            flicker_rate=float(self.hmm.get_regime_flicker_rate() if self.hmm else 0.0),
+            flicker_change_count=fc,
+            flicker_rate=float(fc) / float(fw),
             flicker_window=int(config.HMM.flicker_window),
             equity=float(st.equity),
             daily_pnl=float(st.daily_pnl),
@@ -522,11 +792,7 @@ class TradingSystem:
             data_ok=not self.pause_signals,
             api_ok=True,
             api_latency_ms=float(self.api_latency_ms),
-            hmm_last_trained=(
-                self.last_retrain_at.strftime("%Y-%m-%d %H:%M UTC")
-                if self.last_retrain_at is not None
-                else "loaded"
-            ),
+            hmm_last_trained=hmm_trained,
             mode=str(config.MODE).upper(),
         )
         write_dashboard_state(DASHBOARD_STATE_PATH, state)

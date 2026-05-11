@@ -35,6 +35,15 @@ def test_hmm_min_training_window():
     assert config.HMM.min_model_train_bars >= 504
 
 
+def test_hmm_training_symbol():
+    assert isinstance(config.HMM.training_symbol, str)
+    assert len(config.HMM.training_symbol) >= 1
+
+
+def test_hmm_training_timeframe():
+    assert str(config.HMM.training_timeframe).lower().endswith("day")
+
+
 def test_hmm_zscore_window():
     assert config.HMM.feature_zscore_window >= 50
 

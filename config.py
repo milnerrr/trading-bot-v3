@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 from alpaca.data.enums import DataFeed
@@ -49,15 +49,6 @@ class BrokerConfig:
     symbols: List[str] = field(
         default_factory=lambda: [
             "SPY",
-            "QQQ",
-            "AAPL",
-            "MSFT",
-            "AMZN",
-            "GOOGL",
-            "NVDA",
-            "META",
-            "TSLA",
-            "AMD",
         ]
     )
     paper: bool = True
@@ -73,7 +64,14 @@ WATCHLIST: List[str] = BROKER.symbols
 # === HMM (market regime) ======================================================
 @dataclass
 class HMMConfig:
-    # Model search / training (daily bars)
+    """HMM training and live inference must use the same bar timeframe (see ``training_timeframe``)."""
+
+    # Model search / training — must match ``training_timeframe`` used for ``update_online`` features
+    training_timeframe: str = "1Day"
+    # Macro regime proxy symbol (independent of full ``BROKER.symbols`` watchlist order)
+    training_symbol: str = "SPY"
+    # ``full`` = all engineered columns; ``gaussian_subset`` drops bounded/skewed inputs (see brief)
+    feature_engine_mode: str = "full"
     n_candidates: List[int] = field(default_factory=lambda: [3, 4, 5, 6, 7])
     n_init: int = 10
     covariance_type: str = "full"
@@ -102,12 +100,29 @@ HMM = HMMConfig()
 @dataclass
 class StrategyConfig:
     low_vol_allocation: float = 0.95
-    mid_vol_allocation_trend: float = 0.95
-    mid_vol_allocation_no_trend: float = 0.60
-    high_vol_allocation: float = 0.60
-    low_vol_leverage: float = 1.25
+    mid_vol_allocation_trend: float = 0.85
+    mid_vol_allocation_no_trend: float = 0.55
+    high_vol_allocation: float = 0.40
+    crash_allocation: float = 0.20
+    low_vol_leverage: float = 1.0
+    # Gate for >1x exposure. When False (default), low_vol_leverage is clamped to 1.0.
+    allow_low_vol_leverage: bool = False
+    # Minimum confidence required before any low-vol leverage above 1.0 is applied.
+    leverage_min_confidence: float = 0.75
     rebalance_threshold: float = 0.10
     uncertainty_size_mult: float = 0.50
+    # --- Defensive overlay (shock detection on raw bars) -----------------
+    # Cap on position size when a shock is detected (single bar drop, range spike, vol shock).
+    shock_defensive_cap: float = 0.50
+    # Single-bar negative return threshold (close-to-close). e.g. -0.025 = -2.5%.
+    shock_return_threshold: float = -0.025
+    # High-low range as fraction of close that signals an intraday volatility spike.
+    shock_range_threshold: float = 0.04
+    # Trailing realised-vol shock: ratio of recent (5d) std vs longer (20d) std.
+    shock_vol_ratio_threshold: float = 1.75
+    # Lookback windows for the trailing volatility ratio.
+    shock_vol_window_short: int = 5
+    shock_vol_window_long: int = 20
 
 
 STRATEGY = StrategyConfig()
@@ -141,6 +156,14 @@ class RiskConfig:
     # Preserved from prior bot: consecutive-loss cooldown (not part of original regime spec)
     consecutive_loss_limit: int = 3
     consecutive_loss_cooldown_minutes: int = 30
+    # --- Fractional share support (P0) ----------------------------------
+    # When True, sizing computes float qty (no integer truncation). When False,
+    # qty is floored to int and zero-qty intents are rejected.
+    fractional_shares: bool = True
+    # Minimum acceptable fractional qty. Below this, an intent is rejected as
+    # "below fractional dust floor". Alpaca itself accepts 9 dp; this is a bot-side
+    # sanity floor.
+    fractional_min_qty: float = 0.001
 
 
 RISK = RiskConfig()
@@ -150,11 +173,15 @@ RISK = RiskConfig()
 @dataclass
 class BacktestConfig:
     slippage_pct: float = 0.0005
-    initial_capital: float = 100_000.0
+    # Adds ``slippage_range_mult * (high-low)/close`` at rebalance (stress/gap realism)
+    slippage_range_mult: float = 0.25
+    initial_capital: float = 2_000.0
     train_window: int = 252
     test_window: int = 126
     step_size: int = 126
     risk_free_rate: float = 0.045
+    # Fractional shares for backtester (mirrors RISK.fractional_shares for sim realism).
+    fractional_shares: bool = True
 
 
 BACKTEST = BacktestConfig()
@@ -179,17 +206,28 @@ EOD_CLOSE_BUFFER_MIN = 15
 # === Execution (transitional until regime defines exits) =====================
 @dataclass
 class ExecutionConfig:
-    """ATR bracket defaults for :class:`order_executor.OrderExecutor` until regime logic supplies exits."""
+    """ATR trailing defaults; vol-bucket multipliers align with :meth:`StrategyOrchestrator.vol_position_score`."""
 
     default_stop_atr_mult: float = 1.0
     default_take_profit_atr_mult: float = 2.0
+    # Trailing stop ATR multiplier by vol rank bucket (low / mid / high thirds)
+    atr_mult_low_vol_bucket: float = 2.5
+    atr_mult_mid_vol_bucket: float = 2.0
+    atr_mult_high_vol_bucket: float = 1.5
 
 
 EXECUTION = ExecutionConfig()
 
 
 # --- Flat names used by position_manager / order_executor / notifier -----------
-CAPITAL_USD = int(BACKTEST.initial_capital)
+# CAPITAL_USD historically pulled from BACKTEST.initial_capital ($100k) and was used
+# as a sizing reference. For live small-account use this is wrong — prefer live equity
+# at the call site. We retain the symbol for legacy compatibility (notifier footer,
+# legacy executor) but allow override via env LIVE_CAPITAL_USD.
+try:
+    CAPITAL_USD = float(os.getenv("LIVE_CAPITAL_USD") or BACKTEST.initial_capital)
+except (TypeError, ValueError):
+    CAPITAL_USD = float(BACKTEST.initial_capital)
 MAX_TRADES_PER_DAY = RISK.max_daily_trades
 MAX_DAILY_LOSS_PCT = RISK.daily_dd_halt
 CONSECUTIVE_LOSS_LIMIT = RISK.consecutive_loss_limit

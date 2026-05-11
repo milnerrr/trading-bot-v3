@@ -1,10 +1,14 @@
 """Regime strategy orchestration — vol rank vs label, rebalance band, uncertainty overlay."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
+import config
 from core.regime_strategies import (
+    DEFENSIVE_LABELS,
     Direction,
     HighVolDefensiveStrategy,
     LowVolBullStrategy,
@@ -12,6 +16,7 @@ from core.regime_strategies import (
     MidVolCautiousStrategy,
     StrategyOrchestrator,
     allocation_delta_exceeds_rebalance,
+    detect_shock,
 )
 from hmm_engine import RegimeInfo, RegimeState
 
@@ -106,3 +111,155 @@ def test_uncertainty_halves():
 def test_allocation_delta_exceeds_rebalance():
     assert allocation_delta_exceeds_rebalance(0.5, 0.7) is True
     assert allocation_delta_exceeds_rebalance(0.9, 0.95) is False
+
+
+def _three_regime_orch(strategy_cfg=None):
+    infos = [
+        RegimeInfo(0, "A", 0.0, 0.01),
+        RegimeInfo(1, "B", 0.0, 0.02),
+        RegimeInfo(2, "C", 0.0, 0.05),
+    ]
+    return StrategyOrchestrator(infos, strategy_cfg=strategy_cfg)
+
+
+def test_default_allocations_do_not_exceed_one():
+    """Defaults must produce no >1x exposure (allocation*leverage)."""
+    s = config.STRATEGY
+    for alloc_name in (
+        "low_vol_allocation",
+        "mid_vol_allocation_trend",
+        "mid_vol_allocation_no_trend",
+        "high_vol_allocation",
+        "crash_allocation",
+    ):
+        assert getattr(s, alloc_name) <= 1.0
+    assert s.low_vol_leverage * s.low_vol_allocation <= 1.0
+    assert s.allow_low_vol_leverage is False
+
+
+def test_low_vol_strategy_no_default_leverage():
+    """LowVolBullStrategy must not produce >1x by default."""
+    orch = _three_regime_orch()
+    rs = _regime_state(3, 0, p=0.95)  # high confidence
+    rs = RegimeState(
+        label="BULL",
+        state_id=0,
+        probability=rs.probability,
+        state_probabilities=rs.state_probabilities,
+        is_confirmed=True,
+        consecutive_bars=10,
+        uncertainty_size_multiplier=1.0,
+        flickering=False,
+    )
+    sigs = orch.generate_signals(["SPY"], {"SPY": _bars()}, rs, is_flickering=False)
+    assert len(sigs) == 1
+    assert sigs[0].leverage == 1.0
+    assert sigs[0].position_size_pct * sigs[0].leverage <= 1.0
+
+
+def test_low_vol_leverage_only_when_explicitly_enabled():
+    """With allow_low_vol_leverage=True and high confidence, leverage may exceed 1."""
+    cfg = replace(config.STRATEGY, allow_low_vol_leverage=True, low_vol_leverage=1.25)
+    orch = _three_regime_orch(strategy_cfg=cfg)
+    rs = RegimeState(
+        label="BULL",
+        state_id=0,
+        probability=0.95,
+        state_probabilities=np.array([0.95, 0.025, 0.025]),
+        is_confirmed=True,
+        consecutive_bars=10,
+        uncertainty_size_multiplier=1.0,
+        flickering=False,
+    )
+    sigs = orch.generate_signals(["SPY"], {"SPY": _bars()}, rs, is_flickering=False)
+    assert len(sigs) == 1
+    assert sigs[0].leverage == pytest.approx(1.25)
+
+
+def test_low_vol_leverage_blocked_by_low_confidence():
+    """Even with allow_low_vol_leverage=True, low confidence keeps leverage at 1.0."""
+    cfg = replace(config.STRATEGY, allow_low_vol_leverage=True, low_vol_leverage=1.25, leverage_min_confidence=0.75)
+    orch = _three_regime_orch(strategy_cfg=cfg)
+    rs = _regime_state(3, 0, p=0.60)  # below 0.75
+    sigs = orch.generate_signals(["SPY"], {"SPY": _bars()}, rs, is_flickering=False)
+    assert len(sigs) == 1
+    assert sigs[0].leverage == 1.0
+
+
+def _bars_with_crash(n: int = 60, drop_pct: float = -0.06) -> pd.DataFrame:
+    """Bars where the last close drops by ``drop_pct`` from previous close."""
+    df = _bars(n)
+    last_close = float(df["close"].iloc[-2]) * (1.0 + drop_pct)
+    df.loc[df.index[-1], "close"] = last_close
+    df.loc[df.index[-1], "low"] = last_close - 0.5
+    df.loc[df.index[-1], "high"] = float(df["close"].iloc[-2]) + 0.5
+    return df
+
+
+def test_detect_shock_negative_return():
+    s = detect_shock(_bars_with_crash(drop_pct=-0.05), config.STRATEGY)
+    assert s["triggered"] is True
+    assert s["neg_return"] is True
+
+
+def test_detect_shock_calm_bars_no_trigger():
+    s = detect_shock(_bars(), config.STRATEGY)
+    assert s["triggered"] is False
+
+
+def test_shock_overlay_caps_low_vol_position():
+    orch = _three_regime_orch()
+    rs = _regime_state(3, 0, p=0.95)
+    sigs = orch.generate_signals(
+        ["SPY"], {"SPY": _bars_with_crash(drop_pct=-0.05)}, rs, is_flickering=False
+    )
+    assert len(sigs) == 1
+    sig = sigs[0]
+    cap = float(config.STRATEGY.shock_defensive_cap)
+    # Allow for tiny float drift after uncertainty multiplier composition.
+    assert sig.position_size_pct <= cap + 1e-9
+    assert sig.leverage == 1.0
+    assert sig.metadata.get("shock_cap_applied") is True
+
+
+def test_strategy_for_state_uses_label_for_crash():
+    """CRASH/STRONG_BEAR labels must route to defensive strategy regardless of vol rank."""
+    # Build a case where regime_id=0 is the LOW vol regime, but label says CRASH.
+    orch = _three_regime_orch()
+    rs = RegimeState(
+        label="CRASH",
+        state_id=0,
+        probability=0.9,
+        state_probabilities=np.array([0.9, 0.05, 0.05]),
+        is_confirmed=True,
+        consecutive_bars=3,
+        uncertainty_size_multiplier=1.0,
+        flickering=False,
+    )
+    strat = orch.strategy_for_state(rs)
+    assert isinstance(strat, HighVolDefensiveStrategy)
+
+
+def test_crash_label_caps_allocation():
+    orch = _three_regime_orch()
+    rs = RegimeState(
+        label="CRASH",
+        state_id=2,  # high-vol bucket already
+        probability=0.9,
+        state_probabilities=np.array([0.05, 0.05, 0.9]),
+        is_confirmed=True,
+        consecutive_bars=3,
+        uncertainty_size_multiplier=1.0,
+        flickering=False,
+    )
+    sigs = orch.generate_signals(["SPY"], {"SPY": _bars()}, rs, is_flickering=False)
+    assert len(sigs) == 1
+    sig = sigs[0]
+    crash_cap = float(config.STRATEGY.crash_allocation)
+    assert sig.position_size_pct <= crash_cap + 1e-9
+    assert sig.leverage == 1.0
+
+
+def test_defensive_labels_set():
+    assert "CRASH" in DEFENSIVE_LABELS
+    assert "STRONG_BEAR" in DEFENSIVE_LABELS

@@ -135,21 +135,32 @@ class StressTester:
     def _run_misclassification_test(
         self, symbol: str, start: datetime, end: datetime, bars: pd.DataFrame
     ) -> StressTestResult:
-        res = self.backtester.run(
-            symbol=symbol,
-            start=start,
-            end=end,
-            compare=False,
-            provided_bars=bars,
-            shuffle_regimes=True,
-            random_seed=99,
-        )
-        blown_up = bool(res.metrics["max_drawdown_pct"] <= -50.0)
+        """Label-noise at decision time (per-bar), not a one-time regime-id permutation."""
+        rows: List[Dict[str, Any]] = []
+        for pct in (0.0, 0.10, 0.25, 0.50):
+            res = self.backtester.run(
+                symbol=symbol,
+                start=start,
+                end=end,
+                compare=False,
+                provided_bars=bars,
+                misclassification_noise_pct=float(pct),
+                random_seed=99,
+            )
+            rows.append(
+                {
+                    "noise_pct": float(pct),
+                    "max_drawdown_pct": float(res.metrics["max_drawdown_pct"]),
+                    "total_return_pct": float(res.metrics["total_return_pct"]),
+                }
+            )
+        worst_dd = min(float(r["max_drawdown_pct"]) for r in rows)
+        blown_up = bool(worst_dd <= -20.0)
         return StressTestResult(
             name="Regime Misclassification",
             stats={
-                "max_drawdown_pct": float(res.metrics["max_drawdown_pct"]),
-                "total_return_pct": float(res.metrics["total_return_pct"]),
+                "by_noise_level": rows,
+                "worst_max_drawdown_pct": worst_dd,
                 "blown_up": blown_up,
             },
         )

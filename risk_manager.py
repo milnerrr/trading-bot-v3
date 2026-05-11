@@ -15,6 +15,13 @@ from notifier import Notifier
 logger = logging.getLogger(__name__)
 
 
+def _direction_str(signal_out: Any) -> str:
+    raw = getattr(signal_out, "direction", "")
+    if hasattr(raw, "value"):
+        return str(getattr(raw, "value", raw)).upper()
+    return str(raw or "").upper()
+
+
 @dataclass
 class PositionState:
     symbol: str
@@ -61,6 +68,7 @@ class PortfolioState:
     peak_equity: float = 0.0
     drawdown: float = 0.0
     circuit_breaker_status: CircuitBreakerStatus = field(default_factory=CircuitBreakerStatus)
+    flicker_change_count: int = 0
     flicker_rate: float = 0.0
     daily_trades_count: int = 0
     recent_signals: List[Dict[str, Any]] = field(default_factory=list)
@@ -257,7 +265,7 @@ class RiskManager:
         if cb_status.halt_active:
             return self._reject(signal_out, "Circuit breaker halt active")
 
-        if getattr(signal_out, "direction", "").upper() == "FLAT":
+        if _direction_str(signal_out) == "FLAT":
             return self._reject(signal_out, "Flat/No-trade signal")
 
         if getattr(signal_out, "stop_loss", None) in (None, 0):
@@ -348,6 +356,40 @@ class RiskManager:
 
         setattr(signal_out, "position_size_pct", capped_pct)
         setattr(signal_out, "leverage", leverage)
+
+        # --- P0-1: stamp qty / notional onto the approved signal -------------
+        # Live executor (BrokerOrderExecutor) requires qty (or notional). Without this
+        # step every approved signal raises ValueError downstream.
+        target_notional = capped_pct * leverage * equity
+        qty_target = target_notional / entry if entry > 0 else 0.0
+        fractional = bool(getattr(config.RISK, "fractional_shares", True))
+        min_qty = float(getattr(config.RISK, "fractional_min_qty", 0.001))
+        if fractional:
+            final_qty = float(qty_target)
+            if final_qty < min_qty:
+                return self._reject(
+                    signal_out,
+                    f"Position below fractional dust floor ({final_qty:.6f} < {min_qty})",
+                )
+        else:
+            final_qty = float(int(qty_target))
+            if final_qty <= 0.0:
+                return self._reject(
+                    signal_out,
+                    f"Whole-share intent rounds to zero (target={qty_target:.4f})",
+                )
+        final_notional = final_qty * entry
+        if final_notional < float(config.RISK.min_position_usd):
+            return self._reject(
+                signal_out,
+                f"Position below minimum ${float(config.RISK.min_position_usd):.2f}",
+            )
+        setattr(signal_out, "qty", final_qty)
+        setattr(signal_out, "notional", final_notional)
+        setattr(signal_out, "fractional", fractional and final_qty != float(int(final_qty)))
+        if not fractional:
+            modifications.append("whole_share_rounded")
+
         return RiskDecision(
             approved=True,
             modified_signal=signal_out,
@@ -390,7 +432,7 @@ class RiskManager:
 
     def _is_duplicate(self, signal_out: Any, portfolio_state: PortfolioState) -> bool:
         symbol = str(getattr(signal_out, "symbol", ""))
-        direction = str(getattr(signal_out, "direction", ""))
+        direction = _direction_str(signal_out)
         now = datetime.now(timezone.utc)
         window = timedelta(seconds=int(config.RISK.duplicate_signal_window_seconds))
         for item in portfolio_state.recent_signals:
@@ -465,7 +507,7 @@ class RiskManager:
             forced = True
         if len(portfolio_state.positions) >= 3:
             forced = True
-        if float(portfolio_state.flicker_rate) >= float(config.HMM.flicker_threshold):
+        if int(portfolio_state.flicker_change_count) >= int(config.HMM.flicker_threshold):
             forced = True
         if forced:
             return float(config.RISK.default_leverage)

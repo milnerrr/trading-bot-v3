@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,10 +39,13 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for minimal envs
                 print(obj)
 
 import config
-from core.regime_strategies import StrategyOrchestrator
+from core.regime_strategies import StrategyOrchestrator, allocation_delta_exceeds_rebalance
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import RegimeInfo, RegimeState, VolatilityHmmEngine
 from stock_bars import get_stock_bars_sip_safe
+
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class BacktestRunResult:
@@ -71,6 +75,8 @@ class AllocationBacktester:
         test_window: int = config.BACKTEST.test_window,
         step_size: int = config.BACKTEST.step_size,
         risk_free_rate: float = config.BACKTEST.risk_free_rate,
+        fractional_shares: Optional[bool] = None,
+        whole_shares_only: Optional[bool] = None,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.slippage_pct = float(slippage_pct)
@@ -82,6 +88,15 @@ class AllocationBacktester:
         self.test_window = int(test_window)
         self.step_size = int(step_size)
         self.risk_free_rate = float(risk_free_rate)
+        # Fractional / whole-share mode: explicit override wins, else fall back to
+        # ``BACKTEST.fractional_shares`` (defaults True). ``whole_shares_only`` is
+        # the legacy alias and inverts the meaning.
+        if whole_shares_only is not None:
+            self.fractional_shares = not bool(whole_shares_only)
+        elif fractional_shares is not None:
+            self.fractional_shares = bool(fractional_shares)
+        else:
+            self.fractional_shares = bool(getattr(config.BACKTEST, "fractional_shares", True))
         self.console = Console()
         self.data_client = StockHistoricalDataClient(
             api_key=config.ALPACA_DATA_KEY,
@@ -147,22 +162,30 @@ class AllocationBacktester:
     def _exec_rebalance(
         self,
         cash: float,
-        shares: int,
+        shares: float,
         price: float,
         target_alloc: float,
-    ) -> Tuple[float, int, Dict[str, Any]]:
-        equity = cash + shares * price
-        target_shares = int(equity * target_alloc / price)
-        delta = target_shares - shares
-        exec_price = price * (1.0 + self.slippage_pct) if delta > 0 else price * (1.0 - self.slippage_pct)
+        *,
+        range_pct: float = 0.0,
+    ) -> Tuple[float, float, Dict[str, Any]]:
+        equity = cash + float(shares) * price
+        raw_target = (equity * target_alloc / price) if price > 0 else 0.0
+        if self.fractional_shares:
+            target_shares: float = float(raw_target)
+        else:
+            target_shares = float(int(raw_target))
+        delta = target_shares - float(shares)
+        traded = abs(delta) > 1e-9
+        slip = float(self.slippage_pct) + float(config.BACKTEST.slippage_range_mult) * max(0.0, float(range_pct))
+        exec_price = price * (1.0 + slip) if delta > 0 else price * (1.0 - slip)
         cash -= delta * exec_price
-        if delta != 0:
+        if traded:
             cash -= abs(delta) * self.fee_per_share + self.commission_per_trade
         return cash, target_shares, {
-            "delta_shares": int(delta),
+            "delta_shares": float(delta),
             "exec_price": float(exec_price),
-            "fees": float(abs(delta) * self.fee_per_share + (self.commission_per_trade if delta != 0 else 0.0)),
-            "target_shares": int(target_shares),
+            "fees": float(abs(delta) * self.fee_per_share + (self.commission_per_trade if traded else 0.0)),
+            "target_shares": float(target_shares),
         }
 
     def _run_walk_forward(
@@ -172,6 +195,7 @@ class AllocationBacktester:
         *,
         shuffle_regimes: bool = False,
         random_seed: int = 42,
+        misclassification_noise_pct: float = 0.0,
     ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         if len(bars) < self.train_window + self.test_window:
             raise ValueError("Not enough bars for at least one IS/OOS window.")
@@ -189,7 +213,7 @@ class AllocationBacktester:
             )
 
         cash = self.initial_capital
-        shares = 0
+        shares: float = 0.0
         current_alloc = 0.0
         pending_target: Optional[float] = None
         pending_meta: Dict[str, Any] = {}
@@ -199,21 +223,30 @@ class AllocationBacktester:
         rng = np.random.default_rng(random_seed)
 
         window_start = 0
+        min_oos = max(1, int(self.test_window) // 4)
         while window_start + self.train_window + self.test_window <= len(valid_idx):
             is_start = window_start
             is_end = window_start + self.train_window
             oos_end = min(is_end + self.test_window, len(valid_idx))
+            if oos_end - is_end < min_oos:
+                logger.info(
+                    "walk_forward: skipping fold ending at %s — OOS span %d < min_oos %d",
+                    valid_idx[oos_end - 1] if oos_end > 0 else "?",
+                    oos_end - is_end,
+                    min_oos,
+                )
+                break
 
             is_index = valid_idx[is_start:is_end]
             is_features = full_features.loc[is_index]
             is_logret = full_logret.loc[is_index]
             hmm = VolatilityHmmEngine()
-            original_min = config.HMM.min_model_train_bars
-            config.HMM.min_model_train_bars = min(int(original_min), len(is_features))
-            try:
-                hmm.fit(is_features.to_numpy(dtype=float), is_logret.to_numpy(dtype=float))
-            finally:
-                config.HMM.min_model_train_bars = original_min
+            ovr = min(int(config.HMM.min_model_train_bars), len(is_features))
+            hmm.fit(
+                is_features.to_numpy(dtype=float),
+                is_logret.to_numpy(dtype=float),
+                min_train_bars_override=ovr,
+            )
             regime_infos = list(hmm._regime_infos)
 
             if shuffle_regimes and regime_infos:
@@ -230,8 +263,11 @@ class AllocationBacktester:
                 open_px = float(row["open"])
                 close_px = float(row["close"])
 
+                rng_pct = float(abs(float(row["high"]) - float(row["low"])) / max(abs(open_px), 1e-9))
                 if pending_target is not None:
-                    cash, shares, exec_meta = self._exec_rebalance(cash, shares, open_px, pending_target)
+                    cash, shares, exec_meta = self._exec_rebalance(
+                        cash, shares, open_px, pending_target, range_pct=rng_pct
+                    )
                     trades.append(
                         {
                             "timestamp": ts,
@@ -259,11 +295,15 @@ class AllocationBacktester:
                 regime_id = int(np.argmax(probs))
                 if id_map:
                     regime_id = int(id_map.get(regime_id, regime_id))
+                if misclassification_noise_pct > 0.0 and rng.random() < float(misclassification_noise_pct):
+                    others = [j for j in range(len(regime_infos)) if j != regime_id]
+                    if others:
+                        regime_id = int(rng.choice(others))
                 confidence = float(probs[regime_id]) if regime_id < len(probs) else float(np.max(probs))
                 regime_name = next((r.regime_name for r in regime_infos if r.regime_id == regime_id), f"REGIME_{regime_id}")
                 target_alloc, strategy_name = self._allocation_for_regime(regime_id, regime_infos, bars.loc[:ts], probs, confidence)
 
-                if abs(target_alloc - current_alloc_now) > self.rebalance_threshold:
+                if allocation_delta_exceeds_rebalance(current_alloc_now, target_alloc, self.rebalance_threshold):
                     pending_target = float(target_alloc)
                     pending_meta = {
                         "confidence": confidence,
@@ -312,14 +352,16 @@ class AllocationBacktester:
         px = eq.set_index("timestamp")["close"]
         sma = px.rolling(200).mean()
         alloc = (px > sma).astype(float)
-        shares = (self.initial_capital * alloc / px).fillna(0.0).astype(int)
+        shares = (self.initial_capital * alloc / px).fillna(0.0)
+        if not self.fractional_shares:
+            shares = shares.astype(int).astype(float)
         cash = self.initial_capital
         out: List[float] = []
-        cur_sh = 0
+        cur_sh: float = 0.0
         for p, sh in zip(px.values, shares.values):
-            delta = int(sh) - int(cur_sh)
+            delta = float(sh) - float(cur_sh)
             cash -= delta * float(p)
-            cur_sh = int(sh)
+            cur_sh = float(sh)
             out.append(cash + cur_sh * float(p))
         return pd.Series(out, index=px.index)
 
@@ -331,22 +373,16 @@ class AllocationBacktester:
         n_seeds: int = 100,
     ) -> Tuple[float, float]:
         px = eq.set_index("timestamp")["close"]
-        n_changes = len(trades) if not trades.empty else max(1, len(px) // 20)
+        ret = px.pct_change().fillna(0.0)
         rng = np.random.default_rng(123)
         totals: List[float] = []
         for _ in range(n_seeds):
-            idxs = np.sort(rng.choice(np.arange(1, len(px)), size=min(n_changes, len(px) - 1), replace=False))
-            targets = rng.choice(target_choices, size=len(idxs), replace=True)
             cash = self.initial_capital
-            sh = 0
-            t_ptr = 0
-            target = 0.0
+            sh: float = 0.0
             for i, p in enumerate(px.values):
-                if t_ptr < len(idxs) and i == int(idxs[t_ptr]):
-                    target = float(targets[t_ptr])
-                    t_ptr += 1
-                    cash, sh, _ = self._exec_rebalance(cash, sh, float(p), target)
-                _ = target
+                target = float(rng.choice(target_choices))
+                tr_pct = float(abs(ret.iloc[i])) if i > 0 else 0.0
+                cash, sh, _ = self._exec_rebalance(cash, sh, float(p), target, range_pct=tr_pct)
             totals.append(cash + sh * float(px.iloc[-1]))
         return float(np.mean(totals)), float(np.std(totals))
 
@@ -360,6 +396,7 @@ class AllocationBacktester:
         provided_bars: Optional[pd.DataFrame] = None,
         shuffle_regimes: bool = False,
         random_seed: int = 42,
+        misclassification_noise_pct: float = 0.0,
     ) -> BacktestRunResult:
         bars = provided_bars.copy() if provided_bars is not None else self.fetch_daily_bars(symbol, start, end)
         eq_df, trades_df, regime_df = self._run_walk_forward(
@@ -367,6 +404,7 @@ class AllocationBacktester:
             bars=bars,
             shuffle_regimes=shuffle_regimes,
             random_seed=random_seed,
+            misclassification_noise_pct=misclassification_noise_pct,
         )
         from backtest.performance import compute_performance_metrics, print_performance_report
 

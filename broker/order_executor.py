@@ -19,9 +19,25 @@ from alpaca.trading.requests import (
     TakeProfitRequest,
 )
 
+import config
 from broker.alpaca_client import AlpacaClient
 
 logger = logging.getLogger(__name__)
+
+
+def _is_fractional_qty(qty: float) -> bool:
+    """True iff qty has a fractional component beyond float-noise.
+
+    Alpaca treats a qty of `1.0` exactly as a whole-share order, but `1.5` or
+    `0.5` must take the fractional-only code paths (market+DAY+SIMPLE, no GTC
+    stops, no brackets).
+    """
+
+    try:
+        q = float(qty)
+    except (TypeError, ValueError):
+        return False
+    return abs(q - round(q)) > 1e-9
 
 
 @dataclass
@@ -51,16 +67,48 @@ class BrokerOrderExecutor:
         self.limit_offset_pct = float(limit_offset_pct)
         self.limit_timeout_seconds = float(limit_timeout_seconds)
         self.trade_registry: Dict[str, Dict[str, Any]] = {}
+        # Soft-stop table for fractional positions. Alpaca does not accept GTC
+        # stop orders or bracket orders on fractional qty, so we track stops in
+        # this map and the caller (main._update_trailing_stops / on_bar) is
+        # responsible for evaluating them against last trade price.
+        # key = symbol, value = {"stop": float, "qty": float, "side": "long"/"short",
+        #                        "entry_price": float, "trade_id": str}
+        self.soft_stops: Dict[str, Dict[str, Any]] = {}
 
     def submit_order(self, signal: Any, retry_market: bool = True) -> ExecutionResult:
-        """Default flow: limit entry, timeout cancel, optional market retry."""
+        """Default flow: limit entry, timeout cancel, optional market retry.
+
+        Fractional-aware: if the resolved qty is fractional (or the signal is
+        flagged ``fractional``), submit a simple market+DAY order and register a
+        soft-stop instead of attaching a broker-side GTC stop. Alpaca rejects
+        limit/bracket/GTC-stop combinations on fractional qty.
+        """
         trade_id = self._new_trade_id(signal)
         symbol = str(getattr(signal, "symbol"))
         side = self._side_from_signal(signal)
-        qty = self._qty_from_signal(signal)
+        try:
+            qty = self._qty_from_signal(signal)
+        except ValueError as exc:
+            logger.error("submit_order rejected: %s", exc)
+            return ExecutionResult(False, trade_id, reason=str(exc), status="rejected")
         entry_price = float(getattr(signal, "entry_price"))
         if qty <= 0:
             return ExecutionResult(False, trade_id, reason="Invalid quantity", status="rejected")
+
+        # Route fractional intents through the market-only path. Honour the
+        # explicit ``fractional`` flag stamped by RiskManager when present so
+        # tiny whole-number qty (e.g. 1.0) sized from a fractional-mode account
+        # still uses the same simple-order path.
+        fractional_flag = bool(getattr(signal, "fractional", False))
+        if fractional_flag or _is_fractional_qty(qty):
+            return self._submit_fractional_market(
+                signal=signal,
+                trade_id=trade_id,
+                symbol=symbol,
+                side=side,
+                qty=qty,
+                entry_price=entry_price,
+            )
 
         limit_price = self._limit_price(entry_price, side)
         req = LimitOrderRequest(
@@ -78,14 +126,17 @@ class BrokerOrderExecutor:
 
         filled = self._await_fill(order_id, timeout_sec=self.limit_timeout_seconds)
         if filled is not None:
-            return ExecutionResult(
+            fq = float(getattr(filled, "filled_qty", qty) or qty)
+            er = ExecutionResult(
                 approved=True,
                 trade_id=trade_id,
                 order_id=order_id,
-                filled_qty=float(getattr(filled, "filled_qty", qty) or qty),
+                filled_qty=fq,
                 fill_price=self._safe_float(getattr(filled, "filled_avg_price", None), entry_price),
                 status="filled",
             )
+            self._ensure_protective_stop(signal, fq)
+            return er
 
         self.cancel_order(order_id)
         if not retry_market:
@@ -110,54 +161,293 @@ class BrokerOrderExecutor:
                 status="pending",
                 reason="Market retry submitted but not yet filled",
             )
-        return ExecutionResult(
+        mfq = float(getattr(mfilled, "filled_qty", qty) or qty)
+        er = ExecutionResult(
             approved=True,
             trade_id=trade_id,
             order_id=mkt_id,
-            filled_qty=float(getattr(mfilled, "filled_qty", qty) or qty),
+            filled_qty=mfq,
             fill_price=self._safe_float(getattr(mfilled, "filled_avg_price", None), entry_price),
             status="filled",
             metadata={"retried_at_market": True},
         )
+        self._ensure_protective_stop(signal, mfq)
+        return er
+
+    def _submit_fractional_market(
+        self,
+        *,
+        signal: Any,
+        trade_id: str,
+        symbol: str,
+        side: OrderSide,
+        qty: float,
+        entry_price: float,
+    ) -> ExecutionResult:
+        """Submit a simple market+DAY order for fractional qty; register soft stop on fill.
+
+        Alpaca constraints (May 2026 API):
+        - Fractional shares: only ``MARKET`` or ``LIMIT`` type, ``DAY`` TIF, ``SIMPLE`` class.
+        - Notional orders: only market+DAY+SIMPLE.
+        - No bracket / OCO / OTO. No GTC stops on fractional positions.
+        We therefore submit market+DAY and track stops in :attr:`soft_stops`.
+        """
+        notional = getattr(signal, "notional", None)
+        client_order_id = f"{trade_id}-frac-mkt"
+        if side == OrderSide.BUY and (notional is not None) and float(notional) > 0 and not getattr(signal, "force_qty", False):
+            req = MarketOrderRequest(
+                symbol=symbol,
+                notional=round(float(notional), 2),
+                side=side,
+                type=OrderType.MARKET,
+                time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
+            )
+        else:
+            req = MarketOrderRequest(
+                symbol=symbol,
+                qty=round(float(qty), 9),
+                side=side,
+                type=OrderType.MARKET,
+                time_in_force=TimeInForce.DAY,
+                client_order_id=client_order_id,
+            )
+        order = self.client.submit_order(req)
+        order_id = str(order.id)
+        self._register_trade(trade_id, signal, order_id, "fractional_market_submitted")
+        filled = self._await_fill(order_id, timeout_sec=20.0)
+        if filled is None:
+            # Submitted; not yet confirmed filled. Register a tentative soft stop
+            # so the bar-update loop can act on next reconciliation.
+            self._register_soft_stop(signal, filled_qty=qty, entry_price=entry_price, trade_id=trade_id)
+            return ExecutionResult(
+                False,
+                trade_id,
+                order_id=order_id,
+                status="pending",
+                reason="Fractional market submitted but not yet filled",
+            )
+        fq = float(getattr(filled, "filled_qty", qty) or qty)
+        fill_price = self._safe_float(getattr(filled, "filled_avg_price", None), entry_price)
+        self._register_soft_stop(signal, filled_qty=fq, entry_price=fill_price, trade_id=trade_id)
+        return ExecutionResult(
+            approved=True,
+            trade_id=trade_id,
+            order_id=order_id,
+            filled_qty=fq,
+            fill_price=fill_price,
+            status="filled",
+            metadata={"fractional": True, "soft_stop_registered": symbol in self.soft_stops},
+        )
+
+    def _register_soft_stop(
+        self,
+        signal: Any,
+        *,
+        filled_qty: float,
+        entry_price: float,
+        trade_id: str,
+    ) -> None:
+        symbol = str(getattr(signal, "symbol", ""))
+        if not symbol:
+            return
+        stop = float(getattr(signal, "stop_loss", 0.0) or 0.0)
+        if stop <= 0.0:
+            logger.warning("soft_stop skipped: invalid stop_loss symbol=%s", symbol)
+            return
+        side_raw = str(getattr(signal, "direction", ""))
+        side_str = getattr(getattr(signal, "direction", None), "value", side_raw)
+        side = "long" if str(side_str).upper() in {"LONG", "BUY"} else "short"
+        self.soft_stops[symbol] = {
+            "stop": float(stop),
+            "qty": float(filled_qty),
+            "side": side,
+            "entry_price": float(entry_price),
+            "trade_id": trade_id,
+        }
+        logger.info(
+            "soft_stop registered symbol=%s stop=%.4f qty=%.6f side=%s",
+            symbol, float(stop), float(filled_qty), side,
+        )
+
+    def evaluate_soft_stops(self, last_prices: Dict[str, float]) -> Dict[str, str]:
+        """Close fractional positions whose soft-stop has been breached.
+
+        Caller passes a {symbol: last_trade_price} map (typically from the
+        live bar or quote cache). Returns {symbol: "closed"|"miss"} for each
+        symbol that had a soft stop registered.
+        """
+        results: Dict[str, str] = {}
+        for symbol, entry in list(self.soft_stops.items()):
+            px = last_prices.get(symbol)
+            if px is None:
+                continue
+            stop = float(entry["stop"])
+            side = entry["side"]
+            breached = (side == "long" and float(px) <= stop) or (
+                side == "short" and float(px) >= stop
+            )
+            if not breached:
+                results[symbol] = "miss"
+                continue
+            ok = self.close_position(symbol)
+            if ok:
+                self.soft_stops.pop(symbol, None)
+                results[symbol] = "closed"
+                logger.warning(
+                    "soft_stop triggered symbol=%s price=%.4f stop=%.4f", symbol, float(px), stop,
+                )
+            else:
+                results[symbol] = "close_failed"
+        return results
+
+    def update_soft_stop(self, symbol: str, new_stop: float) -> bool:
+        """Tighten an existing soft stop (mirror of :meth:`modify_stop` semantics)."""
+        entry = self.soft_stops.get(symbol)
+        if entry is None:
+            return False
+        side = entry["side"]
+        current = float(entry["stop"])
+        should_tighten = (side == "long" and new_stop > current) or (
+            side == "short" and new_stop < current
+        )
+        if not should_tighten:
+            return False
+        entry["stop"] = float(new_stop)
+        logger.info("soft_stop tightened symbol=%s old=%.4f new=%.4f", symbol, current, float(new_stop))
+        return True
 
     def submit_bracket_order(self, signal: Any) -> ExecutionResult:
-        """Entry + stop + take-profit via Alpaca bracket order."""
+        """Entry + protective stop; optional take-profit only when set on the signal (regime exits otherwise)."""
         trade_id = self._new_trade_id(signal)
         symbol = str(getattr(signal, "symbol"))
         side = self._side_from_signal(signal)
-        qty = self._qty_from_signal(signal)
+        try:
+            qty = self._qty_from_signal(signal)
+        except ValueError as exc:
+            return ExecutionResult(False, trade_id, reason=str(exc), status="rejected")
+        # Brackets are not supported on fractional shares; fall back to
+        # market+soft-stop. This makes the call site safe for callers that don't
+        # yet branch on fractional.
+        if bool(getattr(signal, "fractional", False)) or _is_fractional_qty(qty):
+            return self._submit_fractional_market(
+                signal=signal,
+                trade_id=trade_id,
+                symbol=symbol,
+                side=side,
+                qty=qty,
+                entry_price=float(getattr(signal, "entry_price")),
+            )
         entry_price = float(getattr(signal, "entry_price"))
         stop = float(getattr(signal, "stop_loss"))
-        take_profit = float(getattr(signal, "take_profit", 0.0) or 0.0)
-        if take_profit <= 0.0:
-            risk = abs(entry_price - stop)
-            take_profit = entry_price + (2.0 * risk) if side == OrderSide.BUY else entry_price - (2.0 * risk)
-
-        req = LimitOrderRequest(
-            symbol=symbol,
-            qty=qty,
-            side=side,
-            type=OrderType.LIMIT,
-            time_in_force=TimeInForce.DAY,
-            limit_price=self._limit_price(entry_price, side),
-            order_class=OrderClass.BRACKET,
-            stop_loss=StopLossRequest(stop_price=round(stop, 2)),
-            take_profit=TakeProfitRequest(limit_price=round(take_profit, 2)),
-            client_order_id=f"{trade_id}-bracket",
-        )
+        raw_tp = getattr(signal, "take_profit", None)
+        take_profit_f = float(raw_tp) if raw_tp not in (None, "", 0, 0.0) else 0.0
+        if take_profit_f > 0.0:
+            req = LimitOrderRequest(
+                symbol=symbol,
+                qty=qty,
+                side=side,
+                type=OrderType.LIMIT,
+                time_in_force=TimeInForce.DAY,
+                limit_price=self._limit_price(entry_price, side),
+                order_class=OrderClass.BRACKET,
+                stop_loss=StopLossRequest(stop_price=round(stop, 2)),
+                take_profit=TakeProfitRequest(limit_price=round(take_profit_f, 2)),
+                client_order_id=f"{trade_id}-bracket",
+            )
+        else:
+            # No TP: avoid implicit R-multiple bracket geometry — limit entry then GTC stop (same as :meth:`submit_order`).
+            req = LimitOrderRequest(
+                symbol=symbol,
+                qty=qty,
+                side=side,
+                type=OrderType.LIMIT,
+                time_in_force=TimeInForce.DAY,
+                limit_price=self._limit_price(entry_price, side),
+                client_order_id=f"{trade_id}-bracket-entry",
+            )
         order = self.client.submit_order(req)
         order_id = str(order.id)
         self._register_trade(trade_id, signal, order_id, "bracket_submitted")
+        if take_profit_f <= 0.0:
+            filled = self._await_fill(order_id, timeout_sec=self.limit_timeout_seconds)
+            if filled is not None:
+                fq = float(getattr(filled, "filled_qty", qty) or qty)
+                self._ensure_protective_stop(signal, fq)
+            return ExecutionResult(True, trade_id, order_id=order_id, status=str(getattr(order, "status", "accepted")))
         return ExecutionResult(True, trade_id, order_id=order_id, status=str(getattr(order, "status", "accepted")))
 
+    def _ensure_protective_stop(self, signal: Any, filled_qty: float) -> None:
+        """Place a standalone GTC stop if the account has a position but no open stop (P0-2).
+
+        Skipped for fractional positions — Alpaca rejects stop orders on
+        fractional qty / GTC TIF. Those use the bot-managed soft-stop table.
+        """
+        symbol = str(getattr(signal, "symbol", ""))
+        if not symbol:
+            return
+        if bool(getattr(signal, "fractional", False)) or _is_fractional_qty(filled_qty):
+            # Soft stop will have been registered by _submit_fractional_market.
+            return
+        if self._find_open_stop_order(symbol) is not None:
+            return
+        pos = self._get_position(symbol)
+        if pos is None:
+            return
+        q = float(pos.qty)
+        if abs(q) < 1e-9:
+            return
+        if _is_fractional_qty(q):
+            # Position is fractional on the broker side — cannot resting-stop it.
+            return
+        stop = float(getattr(signal, "stop_loss", 0.0) or 0.0)
+        if stop <= 0.0:
+            logger.warning("protective stop skipped: invalid stop_loss symbol=%s", symbol)
+            return
+        side_is_long = q > 0.0
+        qty_stop = abs(float(filled_qty)) if filled_qty and float(filled_qty) > 0 else abs(q)
+        oe_side = OrderSide.SELL if side_is_long else OrderSide.BUY
+        try:
+            self.client.submit_order(
+                StopOrderRequest(
+                    symbol=symbol,
+                    qty=qty_stop,
+                    side=oe_side,
+                    time_in_force=TimeInForce.GTC,
+                    stop_price=round(stop, 2),
+                    client_order_id=f"prot-stop-{symbol}-{int(time.time())}",
+                )
+            )
+            logger.info("Placed protective GTC stop symbol=%s qty=%.4f stop=%.4f", symbol, qty_stop, stop)
+        except Exception as exc:
+            logger.error("protective stop submit failed symbol=%s err=%s", symbol, exc)
+
     def modify_stop(self, symbol: str, new_stop: float) -> bool:
-        """Tighten stop only (for long: increase, for short: decrease)."""
+        """Tighten stop only (for long: increase, for short: decrease).
+
+        For fractional positions (broker side qty is fractional, or symbol has a
+        soft-stop entry), the tightening is applied to :attr:`soft_stops` instead
+        of submitting a Stop GTC order.
+        """
+        # Fractional / soft-stop path first
+        if symbol in self.soft_stops:
+            return self.update_soft_stop(symbol, float(new_stop))
         pos = self._get_position(symbol)
         if pos is None:
             logger.warning("modify_stop skipped: no position for %s", symbol)
             return False
         side = "long" if float(pos.qty) > 0 else "short"
         qty = abs(float(pos.qty))
+        if _is_fractional_qty(qty):
+            logger.info("modify_stop: position is fractional symbol=%s; using soft stop", symbol)
+            self.soft_stops.setdefault(symbol, {
+                "stop": float(new_stop),
+                "qty": qty,
+                "side": side,
+                "entry_price": 0.0,
+                "trade_id": f"sync-{symbol}",
+            })["stop"] = float(new_stop)
+            return True
         existing = self._find_open_stop_order(symbol)
         if existing is None:
             logger.warning("modify_stop skipped: no open stop order for %s", symbol)
@@ -191,6 +481,7 @@ class BrokerOrderExecutor:
     def close_position(self, symbol: str) -> bool:
         try:
             self.client.close_position(symbol)
+            self.soft_stops.pop(symbol, None)
             return True
         except Exception as exc:
             logger.error("close_position failed symbol=%s err=%s", symbol, exc)
@@ -199,6 +490,7 @@ class BrokerOrderExecutor:
     def close_all_positions(self) -> bool:
         try:
             self.client.close_all_positions(cancel_orders=True)
+            self.soft_stops.clear()
             return True
         except Exception as exc:
             logger.error("close_all_positions failed err=%s", exc)
@@ -246,14 +538,25 @@ class BrokerOrderExecutor:
         return None
 
     def _qty_from_signal(self, signal: Any) -> float:
-        if getattr(signal, "qty", None) is not None:
-            return float(signal.qty)
-        if getattr(signal, "shares", None) is not None:
-            return float(signal.shares)
-        if getattr(signal, "notional", None) is not None:
-            entry = float(getattr(signal, "entry_price"))
+        """Resolve order qty from signal, supporting fractional precision.
+
+        Preference: signal.qty -> signal.shares -> derive from notional/entry_price.
+        Whole-share rounding is NOT applied here — sizing has already been done
+        in :class:`RiskManager`. Avoids the prior uncaught ValueError that broke
+        the live path.
+        """
+        qty_raw = getattr(signal, "qty", None)
+        if qty_raw is not None:
+            return float(qty_raw)
+        shares_raw = getattr(signal, "shares", None)
+        if shares_raw is not None:
+            return float(shares_raw)
+        notional_raw = getattr(signal, "notional", None)
+        if notional_raw is not None:
+            entry = float(getattr(signal, "entry_price", 0.0) or 0.0)
             if entry > 0:
-                return round(float(signal.notional) / entry, 4)
+                # 9 dp matches Alpaca's fractional precision.
+                return round(float(notional_raw) / entry, 9)
         raise ValueError("Signal missing qty/shares/notional")
 
     def _side_from_signal(self, signal: Any) -> OrderSide:
