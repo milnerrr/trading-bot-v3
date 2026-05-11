@@ -160,7 +160,7 @@ def write_dashboard_state(path: str, state: RichDashboardState) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     payload = asdict(state)
     payload["updated_at"] = datetime.utcnow().isoformat()
-    p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    p.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
 
 
 def read_dashboard_state(path: str) -> RichDashboardState:
