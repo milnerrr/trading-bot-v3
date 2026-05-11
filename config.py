@@ -301,6 +301,12 @@ class BacktestConfig:
 
     Operator levers:
       fractional_shares — Mirror RISK.fractional_shares for backtest realism.
+      signal_timeframe — "1Day" (legacy daily-only path) or "5Min" (live-parity path:
+          daily HMM + 5-minute strategy signals/execution). Default ``5Min``.
+      hmm_timeframe — Always daily today; kept explicit so live and backtest stay
+          aligned with ``config.HMM.training_timeframe``.
+      intraday_bar_minutes — Width of intraday bars when ``signal_timeframe`` is
+          ``5Min`` (used to size fetch windows / synthetic generators in tests).
     """
 
     slippage_pct: float = 0.0005
@@ -312,6 +318,10 @@ class BacktestConfig:
     step_size: int = 126
     risk_free_rate: float = 0.045
     fractional_shares: bool = True
+    # Live-parity intraday backtester knobs (see class docstring)
+    signal_timeframe: str = "5Min"
+    hmm_timeframe: str = "1Day"
+    intraday_bar_minutes: int = 5
 
 
 BACKTEST = BacktestConfig()
