@@ -942,7 +942,15 @@ def _run_backtest_cli(argv: list[str]) -> None:
         force_refresh_cache=(True if args.force_refresh_cache else None),
         cache_dir=args.cache_dir,
     )
-    print_backtest_header(symbol, start, end, args.compare)
+    print_backtest_header(
+        symbol,
+        start,
+        end,
+        args.compare,
+        signal_timeframe=bt.signal_timeframe,
+        hmm_timeframe=bt.hmm_timeframe,
+        mode=(bt.mode or None),
+    )
 
     if args.stress_test:
         st = StressTester(bt)

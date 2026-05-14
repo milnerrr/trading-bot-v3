@@ -67,6 +67,59 @@ from stock_bars import get_stock_bars_sip_safe
 logger = logging.getLogger(__name__)
 
 
+# #region agent log
+_AGENT_DEBUG_LOG = Path(__file__).resolve().parents[1] / ".cursor" / "debug-7e9cdc.log"
+
+
+def _agent_debug_log(
+    *,
+    hypothesis_id: str,
+    location: str,
+    message: str,
+    data: Dict[str, Any],
+    run_id: str = "pre-fix",
+) -> None:
+    import time as _time
+
+    try:
+        line = json.dumps(
+            {
+                "sessionId": "7e9cdc",
+                "runId": run_id,
+                "hypothesisId": hypothesis_id,
+                "location": location,
+                "message": message,
+                "data": data,
+                "timestamp": int(_time.time() * 1000),
+            },
+            default=str,
+        )
+        _AGENT_DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(_AGENT_DEBUG_LOG, "a", encoding="utf-8") as _f:
+            _f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def _count_valid_daily_feature_rows(daily_bars: pd.DataFrame) -> int:
+    """Rows usable by the HMM after z-score + dropna (same as walk-forward gates)."""
+    if daily_bars.empty:
+        return 0
+    try:
+        raw, lr = build_hmm_feature_matrix(
+            daily_bars, zscore_window=config.HMM.feature_zscore_window
+        )
+        feat, _ = dropna_features_and_return(raw, lr)
+        return int(len(feat))
+    except Exception:
+        # Short histories can make ``ta`` indicators raise (e.g. ADX on <~15 rows).
+        # Treat as insufficient so callers can extend the fetch window backward.
+        return 0
+
+
+# #endregion
+
+
 # Recognised backtest modes. ``research`` = fast daily strategy-signal mode for
 # parameter sweeps. ``validation`` = 5-minute live-parity mode.
 MODE_RESEARCH = "research"
@@ -965,6 +1018,14 @@ class AllocationBacktester:
             except Exception:
                 intraday_start = start
                 replay_start_ts = None
+        # Without an explicit trailing window, only replay intraday from the
+        # requested ``start`` onward. Walk-forward still trains HMM on earlier
+        # daily history (extended via ``daily_start``), but folds whose entire
+        # OOS daily span ends before ``intraday_start`` are skipped — otherwise
+        # a short intraday slice (e.g. one quarter) can yield *no* overlapping
+        # 5m bars while the loop burns through in-sample windows (empty equity).
+        if is_intraday and replay_start_ts is None and provided_intraday_bars is None:
+            replay_start_ts = pd.Timestamp(intraday_start)
 
         # Auto-extend the daily fetch start backwards so HMM has enough warmup
         # to satisfy at least one IS/OOS fold ending inside the requested span.
@@ -989,11 +1050,82 @@ class AllocationBacktester:
 
         if is_intraday:
             # Daily bars drive HMM; intraday bars drive strategy/execution.
-            daily_bars = (
-                provided_bars.copy()
-                if provided_bars is not None
-                else self.fetch_daily_bars(symbol, daily_start, end)
-            )
+            warmup_need = int(self.train_window + self.test_window)
+            if provided_bars is not None:
+                daily_bars = provided_bars.copy()
+            else:
+                cur_daily_start = pd.Timestamp(daily_start)
+                daily_bars = self.fetch_daily_bars(symbol, daily_start, end)
+                extend_attempt = 0
+                while True:
+                    n_feat = _count_valid_daily_feature_rows(daily_bars)
+                    if n_feat >= warmup_need:
+                        break
+                    # #region agent log
+                    _agent_debug_log(
+                        hypothesis_id="H1",
+                        location="backtest/backtester.py:run",
+                        message="intraday path daily warmup extension",
+                        data={
+                            "extend_attempt": extend_attempt,
+                            "n_valid_features": n_feat,
+                            "warmup_need": warmup_need,
+                            "n_raw_daily_rows": int(len(daily_bars)),
+                            "daily_fetch_start": str(cur_daily_start),
+                            "user_start": str(start),
+                            "end": str(end),
+                        },
+                    )
+                    # #endregion
+                    extend_attempt += 1
+                    if extend_attempt > 80:
+                        raise ValueError(
+                            "Could not fetch enough daily history for HMM walk-forward windows "
+                            f"(need >= {warmup_need} daily feature rows after feature warmups; "
+                            f"last got {n_feat}). Try an earlier --start, reduce "
+                            "config.BACKTEST.train_window / test_window, or inspect daily NaNs."
+                        )
+                    cur_daily_start = cur_daily_start - pd.Timedelta(days=180)
+                    daily_start = (
+                        cur_daily_start.to_pydatetime()
+                        if hasattr(cur_daily_start, "to_pydatetime")
+                        else cur_daily_start
+                    )
+                    daily_bars = self.fetch_daily_bars(symbol, daily_start, end)
+                # #region agent log
+                _agent_debug_log(
+                    hypothesis_id="H1",
+                    location="backtest/backtester.py:run",
+                    message="intraday daily warmup satisfied",
+                    data={
+                        "extend_attempt": extend_attempt,
+                        "n_valid_features": _count_valid_daily_feature_rows(daily_bars),
+                        "warmup_need": warmup_need,
+                        "n_raw_daily_rows": int(len(daily_bars)),
+                        "daily_fetch_start": str(pd.Timestamp(daily_start)),
+                    },
+                    run_id="post-fix",
+                )
+                # #endregion
+                # Use the latest ``daily_start`` (fewest extra history days) that
+                # still clears the feature gate, so walk-forward OOS windows stay
+                # near ``end`` and overlap short intraday replay ranges.
+                tighten_step_days = 30
+                while True:
+                    trial_ts = pd.Timestamp(daily_start) + pd.Timedelta(days=tighten_step_days)
+                    if trial_ts >= pd.Timestamp(end) - pd.Timedelta(days=45):
+                        break
+                    trial_bars = self.fetch_daily_bars(
+                        symbol,
+                        trial_ts.to_pydatetime() if hasattr(trial_ts, "to_pydatetime") else trial_ts,
+                        end,
+                    )
+                    if _count_valid_daily_feature_rows(trial_bars) < warmup_need:
+                        break
+                    daily_bars = trial_bars
+                    daily_start = (
+                        trial_ts.to_pydatetime() if hasattr(trial_ts, "to_pydatetime") else trial_ts
+                    )
             intraday_bars = (
                 provided_intraday_bars.copy()
                 if provided_intraday_bars is not None
@@ -1019,11 +1151,57 @@ class AllocationBacktester:
             )
             bars = daily_bars  # used downstream only as a reference
         else:
-            bars = (
-                provided_bars.copy()
-                if provided_bars is not None
-                else self.fetch_daily_bars(symbol, start, end)
-            )
+            warmup_need = int(self.train_window + self.test_window)
+            if provided_bars is not None:
+                bars = provided_bars.copy()
+            else:
+                cur_s = pd.Timestamp(start)
+                bars = self.fetch_daily_bars(symbol, start, end)
+                extend_attempt = 0
+                while True:
+                    n_feat = _count_valid_daily_feature_rows(bars)
+                    if n_feat >= warmup_need:
+                        break
+                    # #region agent log
+                    _agent_debug_log(
+                        hypothesis_id="H2",
+                        location="backtest/backtester.py:run",
+                        message="research/daily path daily warmup extension",
+                        data={
+                            "extend_attempt": extend_attempt,
+                            "n_valid_features": n_feat,
+                            "warmup_need": warmup_need,
+                            "n_raw_daily_rows": int(len(bars)),
+                            "daily_fetch_start": str(cur_s),
+                        },
+                    )
+                    # #endregion
+                    extend_attempt += 1
+                    if extend_attempt > 80:
+                        raise ValueError(
+                            "Could not fetch enough daily history for walk-forward windows "
+                            f"(need >= {warmup_need} daily feature rows after warmups; last got {n_feat}). "
+                            "Try an earlier --start or smaller config.BACKTEST.train_window / test_window."
+                        )
+                    cur_s = cur_s - pd.Timedelta(days=180)
+                    bars = self.fetch_daily_bars(
+                        symbol,
+                        cur_s.to_pydatetime() if hasattr(cur_s, "to_pydatetime") else cur_s,
+                        end,
+                    )
+                # #region agent log
+                _agent_debug_log(
+                    hypothesis_id="H2",
+                    location="backtest/backtester.py:run",
+                    message="research daily warmup satisfied",
+                    data={
+                        "extend_attempt": extend_attempt,
+                        "n_valid_features": _count_valid_daily_feature_rows(bars),
+                        "warmup_need": warmup_need,
+                    },
+                    run_id="post-fix",
+                )
+                # #endregion
             eq_df, trades_df, regime_df = self._run_walk_forward(
                 symbol=symbol,
                 bars=bars,
@@ -1152,7 +1330,16 @@ class AllocationBacktester:
         )
 
 
-def print_backtest_header(symbol: str, start: datetime, end: datetime, compare: bool) -> None:
+def print_backtest_header(
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    compare: bool,
+    *,
+    signal_timeframe: Optional[str] = None,
+    hmm_timeframe: Optional[str] = None,
+    mode: Optional[str] = None,
+) -> None:
     c = Console()
     t = Table(title="Allocation Walk-Forward Backtest")
     t.add_column("Field")
@@ -1161,7 +1348,11 @@ def print_backtest_header(symbol: str, start: datetime, end: datetime, compare: 
     t.add_row("Start", str(start.date()))
     t.add_row("End", str(end.date()))
     t.add_row("IS/OOS/Step", f"{config.BACKTEST.train_window}/{config.BACKTEST.test_window}/{config.BACKTEST.step_size}")
-    t.add_row("Signal Timeframe", str(getattr(config.BACKTEST, "signal_timeframe", "1Day")))
-    t.add_row("HMM Timeframe", str(getattr(config.BACKTEST, "hmm_timeframe", "1Day")))
+    sig_tf = signal_timeframe if signal_timeframe is not None else str(getattr(config.BACKTEST, "signal_timeframe", "1Day"))
+    hmm_tf = hmm_timeframe if hmm_timeframe is not None else str(getattr(config.BACKTEST, "hmm_timeframe", "1Day"))
+    t.add_row("Signal Timeframe", sig_tf)
+    t.add_row("HMM Timeframe", hmm_tf)
+    if mode:
+        t.add_row("Mode", str(mode))
     t.add_row("Compare Benchmarks", "Yes" if compare else "No")
     c.print(t)
