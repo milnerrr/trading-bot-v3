@@ -29,8 +29,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
+from alpaca.data.historical import CryptoHistoricalDataClient, StockHistoricalDataClient
+from alpaca.data.requests import CryptoBarsRequest, StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 try:
     from rich.console import Console
@@ -60,6 +60,7 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for minimal envs
 import config
 from backtest.bar_cache import BarCache, BarCacheKey
 from core.regime_strategies import StrategyOrchestrator, allocation_delta_exceeds_rebalance
+from crypto_bars import get_crypto_bars
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import RegimeInfo, RegimeState, VolatilityHmmEngine
 from stock_bars import get_stock_bars_sip_safe
@@ -208,18 +209,35 @@ class AllocationBacktester:
         self.cache_fallback_used = bool(self._bar_cache.fallback_used)
 
         self.console = Console()
-        # Only construct the Alpaca client lazily — tests that pass
-        # ``provided_bars`` should not require credentials.
-        self._data_client: Optional[StockHistoricalDataClient] = None
+        # Only construct Alpaca clients lazily — tests that pass ``provided_bars`` should not require credentials.
+        self._stock_data_client: Optional[StockHistoricalDataClient] = None
+        self._crypto_data_client: Optional[CryptoHistoricalDataClient] = None
 
     @property
-    def data_client(self) -> StockHistoricalDataClient:
-        if self._data_client is None:
-            self._data_client = StockHistoricalDataClient(
+    def stock_data_client(self) -> StockHistoricalDataClient:
+        if self._stock_data_client is None:
+            self._stock_data_client = StockHistoricalDataClient(
                 api_key=config.ALPACA_DATA_KEY,
                 secret_key=config.ALPACA_DATA_SECRET,
             )
-        return self._data_client
+        return self._stock_data_client
+
+    @property
+    def crypto_data_client(self) -> CryptoHistoricalDataClient:
+        if self._crypto_data_client is None:
+            self._crypto_data_client = CryptoHistoricalDataClient(
+                api_key=config.ALPACA_DATA_KEY,
+                secret_key=config.ALPACA_DATA_SECRET,
+            )
+        return self._crypto_data_client
+
+    def _bar_cache_market(self) -> str:
+        return str(getattr(config, "ASSET_MARKET", "equities") or "equities").lower()
+
+    def _bar_cache_feed_token(self) -> object:
+        if config.is_crypto_market():
+            return getattr(config, "ALPACA_CRYPTO_FEED", None)
+        return config.ALPACA_BARS_FEED
 
     def _timestamped_output_dir(self, symbol: str) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -236,21 +254,36 @@ class AllocationBacktester:
         self._bar_cache.write(key, df)
 
     def fetch_daily_bars(self, symbol: str, start: datetime, end: datetime) -> pd.DataFrame:
+        mkt = self._bar_cache_market()
+        feed_tok = self._bar_cache_feed_token()
         key = BarCacheKey(
-            symbol=symbol.upper(), timeframe="1Day", start=start, end=end,
-            feed=config.ALPACA_BARS_FEED,
+            symbol=symbol.upper(),
+            timeframe="1Day",
+            start=start,
+            end=end,
+            feed=feed_tok,
+            market=mkt,
         )
         cached = self._cache_get(key)
         if cached is not None and not cached.empty:
             return cached
-        req = StockBarsRequest(
-            symbol_or_symbols=symbol.upper(),
-            timeframe=TimeFrame.Day,
-            start=start,
-            end=end,
-            feed=config.ALPACA_BARS_FEED,
-        )
-        bars = get_stock_bars_sip_safe(self.data_client, req).df
+        if config.is_crypto_market():
+            req = CryptoBarsRequest(
+                symbol_or_symbols=symbol.upper(),
+                timeframe=TimeFrame.Day,
+                start=start,
+                end=end,
+            )
+            bars = get_crypto_bars(self.crypto_data_client, req).df
+        else:
+            req = StockBarsRequest(
+                symbol_or_symbols=symbol.upper(),
+                timeframe=TimeFrame.Day,
+                start=start,
+                end=end,
+                feed=config.ALPACA_BARS_FEED,
+            )
+            bars = get_stock_bars_sip_safe(self.stock_data_client, req).df
         if bars.empty:
             raise ValueError(f"No bars returned for {symbol}.")
         if isinstance(bars.index, pd.MultiIndex):
@@ -269,22 +302,37 @@ class AllocationBacktester:
         from alpaca.data.timeframe import TimeFrame as _TF, TimeFrameUnit
 
         m = int(minutes if minutes is not None else self.intraday_bar_minutes)
+        mkt = self._bar_cache_market()
+        feed_tok = self._bar_cache_feed_token()
         key = BarCacheKey(
-            symbol=symbol.upper(), timeframe=f"{m}Min", start=start, end=end,
-            feed=config.ALPACA_BARS_FEED,
+            symbol=symbol.upper(),
+            timeframe=f"{m}Min",
+            start=start,
+            end=end,
+            feed=feed_tok,
+            market=mkt,
         )
         cached = self._cache_get(key)
         if cached is not None and not cached.empty:
             return cached
         tf = _TF(m, TimeFrameUnit.Minute)
-        req = StockBarsRequest(
-            symbol_or_symbols=symbol.upper(),
-            timeframe=tf,
-            start=start,
-            end=end,
-            feed=config.ALPACA_BARS_FEED,
-        )
-        bars = get_stock_bars_sip_safe(self.data_client, req).df
+        if config.is_crypto_market():
+            req = CryptoBarsRequest(
+                symbol_or_symbols=symbol.upper(),
+                timeframe=tf,
+                start=start,
+                end=end,
+            )
+            bars = get_crypto_bars(self.crypto_data_client, req).df
+        else:
+            req = StockBarsRequest(
+                symbol_or_symbols=symbol.upper(),
+                timeframe=tf,
+                start=start,
+                end=end,
+                feed=config.ALPACA_BARS_FEED,
+            )
+            bars = get_stock_bars_sip_safe(self.stock_data_client, req).df
         if bars.empty:
             raise ValueError(f"No intraday bars returned for {symbol}.")
         if isinstance(bars.index, pd.MultiIndex):
@@ -301,8 +349,9 @@ class AllocationBacktester:
         """Aggregate intraday OHLCV into UTC-normalized daily bars.
 
         Used in tests and as a defensive fallback when the caller passes only
-        intraday data. In production we prefer real daily bars (Alpaca's daily
-        session aggregation respects RTH).
+        intraday data. For **equities**, Alpaca daily session aggregation follows
+        RTH; for **crypto** (``ASSET_MARKET=crypto``), use UTC calendar-day buckets
+        so regime features match live Alpaca crypto dailies.
         """
         if intraday.empty:
             return intraday
@@ -952,6 +1001,15 @@ class AllocationBacktester:
         misclassification_noise_pct: float = 0.0,
     ) -> BacktestRunResult:
         is_intraday = str(self.signal_timeframe).lower().startswith("5") or "min" in str(self.signal_timeframe).lower()
+        if config.is_crypto_market() and is_intraday and int(self.validation_window_days) == 0:
+            sug = int(getattr(config.BACKTEST, "crypto_suggested_validation_window_days", 14) or 14)
+            logger.info(
+                "backtest crypto 24/7: ~%d 5m bars per calendar day (vs ~78 for a US RTH equity session); "
+                "validation_window_days=0 runs the full intraday span (large). "
+                "Consider setting BACKTEST.validation_window_days (e.g. ~%d) to window validation.",
+                int(getattr(config, "BACKTEST_CRYPTO_5M_BARS_PER_CALENDAR_DAY", 288)),
+                sug,
+            )
 
         # Effective intraday fetch window: in validation mode the user can ask
         # for a trailing N-day slice (daily HMM warmup still uses full range).
@@ -1076,6 +1134,13 @@ class AllocationBacktester:
             and int(self.signal_eval_interval_minutes) == int(self.intraday_bar_minutes)
         )
         run_meta = {
+            "asset_market": str(getattr(config, "ASSET_MARKET", "equities")),
+            "regime_daily_utc": bool(getattr(config, "REGIME_DAILY_CLOSES_UTC", False)),
+            "approx_5m_bars_per_calendar_day": (
+                int(getattr(config, "BACKTEST_CRYPTO_5M_BARS_PER_CALENDAR_DAY", 288))
+                if config.is_crypto_market()
+                else None
+            ),
             "symbol": symbol.upper(),
             "mode": self.mode or ("validation" if is_intraday else "research"),
             "signal_timeframe": self.signal_timeframe,

@@ -268,6 +268,9 @@ class RiskManager:
         if _direction_str(signal_out) == "FLAT":
             return self._reject(signal_out, "Flat/No-trade signal")
 
+        if config.is_crypto_market() and _direction_str(signal_out) == "SHORT":
+            return self._reject(signal_out, "Crypto long-only: short entries disabled")
+
         if getattr(signal_out, "stop_loss", None) in (None, 0):
             return self._reject(signal_out, "Missing stop loss (required)")
 

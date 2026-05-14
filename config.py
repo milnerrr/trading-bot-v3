@@ -7,9 +7,42 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
-from alpaca.data.enums import DataFeed
+from alpaca.data.enums import CryptoFeed, DataFeed
 
 load_dotenv()
+
+
+def _normalize_asset_market_token(raw: Optional[str]) -> str:
+    """Map env ``ASSET_MARKET`` to ``equities`` or ``crypto``."""
+    s = (raw or "equities").strip().lower()
+    if s in ("crypto", "cryptocurrency", "bitcoin", "btc"):
+        return "crypto"
+    return "equities"
+
+
+ASSET_MARKET = _normalize_asset_market_token(os.getenv("ASSET_MARKET"))
+
+# Crypto websocket / bar venue (alpaca-py currently exposes US).
+_ALP_CRYPTO_FEED = (os.getenv("ALPACA_CRYPTO_FEED") or "us").strip().lower()
+ALPACA_CRYPTO_FEED: CryptoFeed = CryptoFeed.US if _ALP_CRYPTO_FEED == "us" else CryptoFeed.US
+
+
+def is_crypto_market() -> bool:
+    return ASSET_MARKET == "crypto"
+
+
+def is_equities_market() -> bool:
+    return ASSET_MARKET == "equities"
+
+
+# Live: use Alpaca equity clock only for US stocks. Crypto trades 24/7.
+USE_EQUITY_SESSION_CLOCK: bool = is_equities_market()
+# Bot policy: no short entries on crypto.
+CRYPTO_LONG_ONLY: bool = is_crypto_market()
+# When True, HMM daily bars must follow UTC calendar days (Alpaca crypto dailies), not US RTH.
+REGIME_DAILY_CLOSES_UTC: bool = is_crypto_market()
+# ~24*60/5; used for logging / metadata (validation backtests are heavier per calendar day than US RTH equities).
+BACKTEST_CRYPTO_5M_BARS_PER_CALENDAR_DAY: int = 288
 
 # --- Alpaca data feed (bars) -------------------------------------------------
 # Env ALPACA_DATA_FEED=auto|iex|sip (default auto).
@@ -81,7 +114,8 @@ class HMMConfig:
 
     # Model search / training — must match ``training_timeframe`` used for ``update_online`` features
     training_timeframe: str = "1Day"
-    # Macro regime proxy symbol (independent of full ``BROKER.symbols`` watchlist order)
+    # Macro regime proxy symbol (independent of full ``BROKER.symbols`` watchlist order).
+    # With ``ASSET_MARKET=crypto``, use Alpaca **crypto daily** bars (UTC calendar days), not US equity sessions.
     training_symbol: str = "SPY"
     # ``full`` = all engineered columns; ``gaussian_subset`` drops bounded/skewed inputs (see brief)
     feature_engine_mode: str = "full"
@@ -322,6 +356,10 @@ class BacktestConfig:
       validation_window_days — When >0 and ``end`` is given, the start is
           back-shifted so only the last N days are simulated in validation
           mode. Daily HMM warmup still uses the full ``start``/``end`` window.
+      crypto_suggested_validation_window_days — Hint only (logged when
+          ``ASSET_MARKET=crypto`` and ``validation_window_days`` is 0): crypto
+          5m validation spans ~288 bars/calendar day vs ~78 for US RTH equity
+          session days; windowing keeps runs tractable.
     """
 
     slippage_pct: float = 0.0005
@@ -347,6 +385,7 @@ class BacktestConfig:
     signal_eval_interval_minutes: int = 5
     # Windowed validation. 0 = simulate the full requested span.
     validation_window_days: int = 0
+    crypto_suggested_validation_window_days: int = 14
 
 
 BACKTEST = BacktestConfig()
@@ -389,6 +428,37 @@ class ExecutionConfig:
 
 
 EXECUTION = ExecutionConfig()
+
+
+def _apply_crypto_preset() -> None:
+    """When ``ASSET_MARKET=crypto``, point universe + HMM at BTC/USD, widen shocks/stops,
+    use a separate model directory, and keep daily regime on **UTC** calendar bars
+    (Alpaca crypto dailies — not US equity session days).
+    """
+    if not is_crypto_market():
+        return
+    syms = BROKER.symbols
+    syms.clear()
+    syms.extend(["BTC/USD"])
+    HMM.training_symbol = "BTC/USD"
+    HMM.model_dir = "data/models/crypto"
+    sh = STRATEGY.shock
+    sh.shock_return_threshold = -0.04
+    sh.shock_range_threshold = 0.06
+    sh.shock_vol_ratio_threshold = 2.0
+    bs = STRATEGY.bucket_stops
+    bs.low_vol_stop_price_atr_mult = 4.0
+    bs.low_vol_stop_ema_atr_mult = 0.75
+    bs.mid_vol_stop_ema_atr_mult = 0.75
+    bs.high_vol_stop_ema_atr_mult = 1.5
+    ex = EXECUTION
+    ex.default_stop_atr_mult = 1.25
+    ex.atr_mult_low_vol_bucket = 3.0
+    ex.atr_mult_mid_vol_bucket = 2.5
+    ex.atr_mult_high_vol_bucket = 2.0
+
+
+_apply_crypto_preset()
 
 
 # --- Flat names used by position_manager / order_executor / notifier -----------

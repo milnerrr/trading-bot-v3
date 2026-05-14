@@ -77,6 +77,17 @@ def _fast_hmm(monkeypatch, tmp_path_factory):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _equities_market_for_spy_backtests(monkeypatch):
+    """SPY/synthetic tests patch stock fetchers; force equities so .env ASSET_MARKET=crypto does not apply."""
+    monkeypatch.setattr(config, "ASSET_MARKET", "equities", raising=False)
+    monkeypatch.setattr(config, "is_crypto_market", lambda: False, raising=False)
+    monkeypatch.setattr(config, "is_equities_market", lambda: True, raising=False)
+    monkeypatch.setattr(config, "USE_EQUITY_SESSION_CLOCK", True, raising=False)
+    monkeypatch.setattr(config, "REGIME_DAILY_CLOSES_UTC", False, raising=False)
+    monkeypatch.setattr(config, "CRYPTO_LONG_ONLY", False, raising=False)
+
+
 # ---------- 1. mode selection ----------------------------------------------------
 
 
@@ -322,6 +333,9 @@ def test_run_metadata_records_mode_cache_and_parity(tmp_path, monkeypatch):
     assert meta["live_parity"] is True
     assert meta["validation_window_days"] == 10
     assert meta["cache"]["enabled"] is False
+    assert meta.get("asset_market") == "equities"
+    assert meta.get("regime_daily_utc") is False
+    assert meta.get("approx_5m_bars_per_calendar_day") is None
     # New transparency fields: requested vs effective dir + fallback flag.
     assert "requested_dir" in meta["cache"]
     assert "fallback_used" in meta["cache"]

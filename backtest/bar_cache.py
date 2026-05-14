@@ -1,6 +1,6 @@
 """On-disk cache for backtest OHLCV downloads.
 
-Keyed by (symbol, timeframe, start, end, feed). Stores Parquet when pyarrow is
+Keyed by (symbol, timeframe, start, end, feed, market). Stores Parquet when pyarrow is
 installed, otherwise falls back to CSV. Designed to be safe across runs:
 
 - Missing pyarrow falls back to CSV transparently.
@@ -85,11 +85,13 @@ class BarCacheKey:
     start: datetime
     end: datetime
     feed: object = None
+    # Disambiguate stock vs crypto caches (same symbol string could theoretically clash).
+    market: str = "equities"
 
     def filename(self) -> str:
         raw = (
             f"{self.symbol.upper()}|{self.timeframe}|{_ts_token(self.start)}|"
-            f"{_ts_token(self.end)}|{_feed_token(self.feed)}"
+            f"{_ts_token(self.end)}|{_feed_token(self.feed)}|{str(self.market).lower()}"
         )
         digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
         return (

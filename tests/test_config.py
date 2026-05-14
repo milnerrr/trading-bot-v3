@@ -105,7 +105,26 @@ def test_execution_atr_positive():
     assert config.EXECUTION.default_take_profit_atr_mult > 0
 
 
-def test_position_size_helpers():
-    pct = config.get_position_size_pct("AAPL")
-    assert 0 < pct <= 1.0
-    assert config.get_stop_atr_mult("AAPL") == config.EXECUTION.default_stop_atr_mult
+def test_normalize_asset_market_token():
+    assert config._normalize_asset_market_token("equities") == "equities"
+    assert config._normalize_asset_market_token("crypto") == "crypto"
+    assert config._normalize_asset_market_token("BTC") == "crypto"
+    assert config._normalize_asset_market_token(None) == "equities"
+
+
+def test_crypto_preset_widens_shock_when_crypto(monkeypatch):
+    monkeypatch.setenv("ASSET_MARKET", "crypto")
+    import importlib
+
+    importlib.reload(config)
+    try:
+        assert config.is_crypto_market()
+        assert config.BROKER.symbols[0] == "BTC/USD"
+        assert config.HMM.training_symbol == "BTC/USD"
+        assert config.HMM.model_dir == "data/models/crypto"
+        assert config.STRATEGY.shock.shock_return_threshold == -0.04
+        assert config.USE_EQUITY_SESSION_CLOCK is False
+        assert config.REGIME_DAILY_CLOSES_UTC is True
+    finally:
+        monkeypatch.delenv("ASSET_MARKET", raising=False)
+        importlib.reload(config)

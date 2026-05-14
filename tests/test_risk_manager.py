@@ -113,3 +113,11 @@ def test_leverage_forced_to_one_when_three_positions_open():
     assert decision.approved is True
     assert abs(decision.modified_signal.leverage - 1.0) < 1e-9
 
+
+def test_crypto_rejects_short(monkeypatch):
+    monkeypatch.setattr("risk_manager.config.is_crypto_market", lambda: True)
+    rm = RiskManager(notifier=MagicMock())
+    decision = rm.validate_signal(_signal(direction="SHORT"), _state())
+    assert decision.approved is False
+    assert "long-only" in (decision.rejection_reason or "").lower()
+
