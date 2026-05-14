@@ -2,24 +2,26 @@
 
 Two paths exist:
 
-- **Daily path** (legacy): HMM trains and signals are generated on daily OHLCV.
-  Execution is one fill per day. Retained for legacy comparisons.
-- **Intraday path** (5m, live-parity): HMM still trains/infers on **daily** SPY
-  bars but the strategy's ``generate_signals`` is fed **5-minute** OHLCV — same
-  cadence as live. The regime applied to each intraday bar at timestamp ``t`` is
-  the most recent regime derivable from daily bars whose close is *strictly
-  before* ``t`` (the prior closed daily bar), matching live's behaviour of only
-  stepping regime on closed daily boundaries.
+- **Daily path** (research mode / legacy): HMM trains and signals are generated
+  on daily OHLCV. Execution is one fill per day. Fast — use for parameter
+  sweeps via ``mode="research"`` or ``signal_timeframe="1Day"``.
+- **Intraday path** (validation mode, 5m live-parity): HMM still trains/infers
+  on **daily** SPY bars but the strategy's ``generate_signals`` is fed
+  **5-minute** OHLCV — same cadence as live. The regime applied to each
+  intraday bar at timestamp ``t`` is derived from daily bars whose close is
+  *strictly before* ``t`` (prior closed daily bar), matching live's behaviour
+  of only stepping regime on closed daily boundaries.
 
-The path is selected by ``config.BACKTEST.signal_timeframe`` (``"5Min"`` →
-intraday, ``"1Day"`` → legacy daily).
+The path is selected by ``mode`` (``"research"`` / ``"validation"``) or
+explicit ``signal_timeframe``. ``signal_eval_interval_minutes`` throttles the
+strategy call in validation mode (default = ``intraday_bar_minutes`` ⇒ live
+parity); larger values are recorded as non-parity in ``run_metadata.json``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,12 +58,34 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for minimal envs
                 print(obj)
 
 import config
+from backtest.bar_cache import BarCache, BarCacheKey
 from core.regime_strategies import StrategyOrchestrator, allocation_delta_exceeds_rebalance
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import RegimeInfo, RegimeState, VolatilityHmmEngine
 from stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
+
+
+# Recognised backtest modes. ``research`` = fast daily strategy-signal mode for
+# parameter sweeps. ``validation`` = 5-minute live-parity mode.
+MODE_RESEARCH = "research"
+MODE_VALIDATION = "validation"
+_MODE_PRESETS: Dict[str, Dict[str, Any]] = {
+    MODE_RESEARCH: {"signal_timeframe": "1Day", "hmm_timeframe": "1Day"},
+    MODE_VALIDATION: {"signal_timeframe": "5Min", "hmm_timeframe": "1Day"},
+}
+
+
+def resolve_mode_settings(mode: Optional[str]) -> Dict[str, Any]:
+    """Return ``signal_timeframe`` / ``hmm_timeframe`` for a mode string.
+
+    Unknown / empty mode returns an empty dict (caller keeps its own defaults).
+    """
+    if not mode:
+        return {}
+    key = str(mode).strip().lower()
+    return dict(_MODE_PRESETS.get(key, {}))
 
 
 @dataclass
@@ -97,6 +121,12 @@ class AllocationBacktester:
         signal_timeframe: Optional[str] = None,
         hmm_timeframe: Optional[str] = None,
         intraday_bar_minutes: Optional[int] = None,
+        mode: Optional[str] = None,
+        cache_enabled: Optional[bool] = None,
+        cache_dir: Optional[str] = None,
+        force_refresh_cache: Optional[bool] = None,
+        signal_eval_interval_minutes: Optional[int] = None,
+        validation_window_days: Optional[int] = None,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.slippage_pct = float(slippage_pct)
@@ -117,27 +147,79 @@ class AllocationBacktester:
             self.fractional_shares = bool(fractional_shares)
         else:
             self.fractional_shares = bool(getattr(config.BACKTEST, "fractional_shares", True))
-        # Timeframe mode selection — defaults from config but caller can override.
+        # Mode preset (research / validation). Explicit signal_timeframe /
+        # hmm_timeframe still win if the caller passed them.
+        mode_in = mode if mode is not None else getattr(config.BACKTEST, "mode", "") or ""
+        self.mode = str(mode_in).strip().lower()
+        mode_preset = resolve_mode_settings(self.mode)
+
         self.signal_timeframe = str(
             signal_timeframe
             if signal_timeframe is not None
-            else getattr(config.BACKTEST, "signal_timeframe", "5Min")
+            else mode_preset.get("signal_timeframe", getattr(config.BACKTEST, "signal_timeframe", "5Min"))
         )
         self.hmm_timeframe = str(
             hmm_timeframe
             if hmm_timeframe is not None
-            else getattr(config.BACKTEST, "hmm_timeframe", "1Day")
+            else mode_preset.get("hmm_timeframe", getattr(config.BACKTEST, "hmm_timeframe", "1Day"))
         )
         self.intraday_bar_minutes = int(
             intraday_bar_minutes
             if intraday_bar_minutes is not None
             else getattr(config.BACKTEST, "intraday_bar_minutes", 5)
         )
-        self.console = Console()
-        self.data_client = StockHistoricalDataClient(
-            api_key=config.ALPACA_DATA_KEY,
-            secret_key=config.ALPACA_DATA_SECRET,
+        # Signal-evaluation cadence in validation mode. Default 5 = live parity.
+        self.signal_eval_interval_minutes = int(
+            signal_eval_interval_minutes
+            if signal_eval_interval_minutes is not None
+            else getattr(config.BACKTEST, "signal_eval_interval_minutes", self.intraday_bar_minutes)
         )
+        self.validation_window_days = int(
+            validation_window_days
+            if validation_window_days is not None
+            else getattr(config.BACKTEST, "validation_window_days", 0)
+        )
+
+        # OHLCV cache settings.
+        self.cache_enabled = bool(
+            cache_enabled
+            if cache_enabled is not None
+            else getattr(config.BACKTEST, "cache_enabled", True)
+        )
+        self.cache_dir_requested = str(
+            cache_dir
+            if cache_dir is not None
+            else getattr(config.BACKTEST, "cache_dir", "data/backtest_cache")
+        )
+        self.force_refresh_cache = bool(
+            force_refresh_cache
+            if force_refresh_cache is not None
+            else getattr(config.BACKTEST, "force_refresh_cache", False)
+        )
+        # BarCache will fall back to a user/tmp dir if the requested path is
+        # not writable (locked iCloud parent, read-only mount, etc.). It never
+        # raises here; if every fallback fails, the cache is silently disabled.
+        self._bar_cache = BarCache(self.cache_dir_requested, enabled=self.cache_enabled)
+        # ``cache_dir`` reflects the *effective* path (post-fallback). If the
+        # cache had to be disabled entirely the requested path is kept for
+        # metadata transparency. ``cache_enabled`` mirrors the live state.
+        self.cache_dir = str(self._bar_cache.cache_dir)
+        self.cache_enabled = bool(self._bar_cache.enabled)
+        self.cache_fallback_used = bool(self._bar_cache.fallback_used)
+
+        self.console = Console()
+        # Only construct the Alpaca client lazily — tests that pass
+        # ``provided_bars`` should not require credentials.
+        self._data_client: Optional[StockHistoricalDataClient] = None
+
+    @property
+    def data_client(self) -> StockHistoricalDataClient:
+        if self._data_client is None:
+            self._data_client = StockHistoricalDataClient(
+                api_key=config.ALPACA_DATA_KEY,
+                secret_key=config.ALPACA_DATA_SECRET,
+            )
+        return self._data_client
 
     def _timestamped_output_dir(self, symbol: str) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -145,7 +227,22 @@ class AllocationBacktester:
         out.mkdir(parents=True, exist_ok=True)
         return out
 
+    def _cache_get(self, key: BarCacheKey) -> Optional[pd.DataFrame]:
+        if self.force_refresh_cache:
+            return None
+        return self._bar_cache.read(key)
+
+    def _cache_put(self, key: BarCacheKey, df: pd.DataFrame) -> None:
+        self._bar_cache.write(key, df)
+
     def fetch_daily_bars(self, symbol: str, start: datetime, end: datetime) -> pd.DataFrame:
+        key = BarCacheKey(
+            symbol=symbol.upper(), timeframe="1Day", start=start, end=end,
+            feed=config.ALPACA_BARS_FEED,
+        )
+        cached = self._cache_get(key)
+        if cached is not None and not cached.empty:
+            return cached
         req = StockBarsRequest(
             symbol_or_symbols=symbol.upper(),
             timeframe=TimeFrame.Day,
@@ -161,7 +258,9 @@ class AllocationBacktester:
         bars = bars.reset_index().rename(columns=str.lower)
         bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
         bars = bars.sort_values("timestamp").set_index("timestamp")
-        return bars[["open", "high", "low", "close", "volume"]].astype(float)
+        out = bars[["open", "high", "low", "close", "volume"]].astype(float)
+        self._cache_put(key, out)
+        return out
 
     def fetch_intraday_bars(
         self, symbol: str, start: datetime, end: datetime, *, minutes: Optional[int] = None
@@ -170,6 +269,13 @@ class AllocationBacktester:
         from alpaca.data.timeframe import TimeFrame as _TF, TimeFrameUnit
 
         m = int(minutes if minutes is not None else self.intraday_bar_minutes)
+        key = BarCacheKey(
+            symbol=symbol.upper(), timeframe=f"{m}Min", start=start, end=end,
+            feed=config.ALPACA_BARS_FEED,
+        )
+        cached = self._cache_get(key)
+        if cached is not None and not cached.empty:
+            return cached
         tf = _TF(m, TimeFrameUnit.Minute)
         req = StockBarsRequest(
             symbol_or_symbols=symbol.upper(),
@@ -186,7 +292,9 @@ class AllocationBacktester:
         bars = bars.reset_index().rename(columns=str.lower)
         bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
         bars = bars.sort_values("timestamp").set_index("timestamp")
-        return bars[["open", "high", "low", "close", "volume"]].astype(float)
+        out = bars[["open", "high", "low", "close", "volume"]].astype(float)
+        self._cache_put(key, out)
+        return out
 
     @staticmethod
     def _daily_from_intraday(intraday: pd.DataFrame) -> pd.DataFrame:
@@ -445,6 +553,7 @@ class AllocationBacktester:
         shuffle_regimes: bool = False,
         random_seed: int = 42,
         misclassification_noise_pct: float = 0.0,
+        replay_start: Optional[pd.Timestamp] = None,
     ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """5m-execution walk-forward.
 
@@ -455,50 +564,16 @@ class AllocationBacktester:
           day's later 5-minute bars or the daily close that will eventually
           contain them.
         - Trades fill at the next 5-minute bar's open (``fill_delay_bars`` =1).
+        - When ``replay_start`` is provided, walk-forward folds whose OOS window
+          ends strictly before ``replay_start`` are skipped — the daily span
+          still drives HMM warmup, but only folds overlapping the intraday
+          replay produce trades. No look-ahead is introduced: the daily training
+          slice for each fold is always strictly prior to its own OOS span.
         """
         if intraday_bars.empty:
             raise ValueError("No intraday bars provided.")
         if daily_bars.empty:
             raise ValueError("No daily bars provided for HMM.")
-        debug_log_path = Path(
-            "/Users/milnerr/Library/Mobile Documents/com~apple~CloudDocs/Coding/trading-bot-v3/.cursor/debug-a393eb.log"
-        )
-        debug_session_id = "a393eb"
-        debug_run_id = f"pre-fix-{int(time.time() * 1000)}"
-
-        def _dbg(hypothesis_id: str, location: str, message: str, data: Dict[str, Any]) -> None:
-            payload = {
-                "sessionId": debug_session_id,
-                "runId": debug_run_id,
-                "hypothesisId": hypothesis_id,
-                "location": location,
-                "message": message,
-                "data": data,
-                "timestamp": int(time.time() * 1000),
-            }
-            try:
-                with debug_log_path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(payload) + "\n")
-            except Exception:
-                pass
-
-        # #region agent log
-        _dbg(
-            "H1",
-            "backtest/backtester.py:_run_walk_forward_intraday:entry",
-            "intraday walk-forward entry",
-            {
-                "symbol": symbol,
-                "daily_rows": int(len(daily_bars)),
-                "intraday_rows": int(len(intraday_bars)),
-                "daily_start": str(daily_bars.index.min()) if len(daily_bars) else None,
-                "daily_end": str(daily_bars.index.max()) if len(daily_bars) else None,
-                "feature_zscore_window": int(config.HMM.feature_zscore_window),
-                "train_window": int(self.train_window),
-                "test_window": int(self.test_window),
-            },
-        )
-        # #endregion
 
         # Daily feature pipeline drives HMM training and walk-forward window
         # boundaries — same as the legacy path.
@@ -509,82 +584,33 @@ class AllocationBacktester:
         if full_features.empty and len(full_features_raw.columns) > 0:
             all_nan_cols = [str(c) for c in full_features_raw.columns if int(full_features_raw[c].notna().sum()) == 0]
             if all_nan_cols and len(all_nan_cols) < len(full_features_raw.columns):
-                # #region agent log
-                _dbg(
-                    "H5",
-                    "backtest/backtester.py:_run_walk_forward_intraday:drop_all_nan_cols",
-                    "dropping feature columns that are entirely NaN for this run",
-                    {
-                        "all_nan_cols": all_nan_cols,
-                        "raw_cols_before": int(len(full_features_raw.columns)),
-                    },
-                )
-                # #endregion
                 reduced_features_raw = full_features_raw.drop(columns=all_nan_cols)
                 full_features, full_logret = dropna_features_and_return(reduced_features_raw, full_logret_raw)
-                # #region agent log
-                _dbg(
-                    "H5",
-                    "backtest/backtester.py:_run_walk_forward_intraday:after_drop_all_nan_cols",
-                    "feature counts after dropping fully-NaN columns",
-                    {
-                        "raw_cols_after": int(len(reduced_features_raw.columns)),
-                        "clean_rows_after": int(len(full_features)),
-                        "clean_cols_after": int(len(full_features.columns)),
-                    },
-                )
-                # #endregion
-        # #region agent log
-        _dbg(
-            "H2",
-            "backtest/backtester.py:_run_walk_forward_intraday:feature_dropna",
-            "daily feature pipeline counts",
-            {
-                "raw_rows": int(len(full_features_raw)),
-                "raw_cols": int(len(full_features_raw.columns)),
-                "clean_rows": int(len(full_features)),
-                "clean_cols": int(len(full_features.columns)),
-                "raw_nan_rows_any": int(full_features_raw.isna().any(axis=1).sum()) if len(full_features_raw) else 0,
-                "logret_rows": int(len(full_logret_raw)),
-            },
-        )
-        # #endregion
         if full_features.empty:
-            # #region agent log
-            _dbg(
-                "H3",
-                "backtest/backtester.py:_run_walk_forward_intraday:full_features_empty",
-                "no valid feature rows after dropna",
-                {
-                    "raw_rows": int(len(full_features_raw)),
-                    "raw_cols": int(len(full_features_raw.columns)),
-                    "nan_count_by_col": {
-                        str(c): int(full_features_raw[c].isna().sum()) for c in full_features_raw.columns
-                    },
-                    "non_nan_count_by_col": {
-                        str(c): int(full_features_raw[c].notna().sum()) for c in full_features_raw.columns
-                    },
-                },
-            )
-            # #endregion
             raise ValueError("Daily feature pipeline produced no valid rows.")
         valid_idx = full_features.index
-        # #region agent log
-        _dbg(
-            "H4",
-            "backtest/backtester.py:_run_walk_forward_intraday:valid_idx",
-            "post-clean feature index stats",
-            {
-                "valid_idx_len": int(len(valid_idx)),
-                "valid_idx_start": str(valid_idx.min()) if len(valid_idx) else None,
-                "valid_idx_end": str(valid_idx.max()) if len(valid_idx) else None,
-                "required_len": int(self.train_window + self.test_window),
-            },
-        )
-        # #endregion
         if len(valid_idx) < self.train_window + self.test_window:
+            warmup_needed = int(self.train_window + self.test_window)
+            available = int(len(valid_idx))
+            daily_span_first = daily_bars.index[0] if len(daily_bars.index) else None
+            daily_span_last = daily_bars.index[-1] if len(daily_bars.index) else None
+            replay_repr = (
+                pd.Timestamp(replay_start).isoformat() if replay_start is not None else "unset"
+            )
             raise ValueError(
-                f"Need >= {self.train_window + self.test_window} valid daily feature bars; got {len(valid_idx)}."
+                "Daily HMM warmup is too short for the requested IS/OOS windows. "
+                f"replay_start={replay_repr}, "
+                f"warmup_needed={warmup_needed} daily feature bars "
+                f"(train_window={int(self.train_window)} + test_window={int(self.test_window)}), "
+                f"available_daily_feature_bars={available}, "
+                f"daily_input_rows={int(len(daily_bars))}, "
+                f"daily_input_span=[{daily_span_first}..{daily_span_last}], "
+                f"zscore_window={int(config.HMM.feature_zscore_window)}. "
+                "Suggestions: pass an earlier --start (so HMM has more daily warmup), "
+                "or reduce --train-window / --test-window (config.BACKTEST.train_window / test_window), "
+                "or set a smaller HMM zscore_window (config.HMM.feature_zscore_window). "
+                "Note: --validation-window-days only narrows the intraday replay; "
+                "the daily span must remain long enough for HMM warmup + train + test."
             )
 
         intraday_idx = pd.DatetimeIndex(intraday_bars.index)
@@ -606,6 +632,16 @@ class AllocationBacktester:
 
         ind_cfg = config.STRATEGY.indicators
         min_intraday_rows = int(ind_cfg.min_ohlcv_bars)
+
+        # Cadence gate: in 5Min validation default this is 5 (=evaluate every bar
+        # ⇒ live parity). Larger values throttle the strategy call. Equity is
+        # always tracked per-bar.
+        eval_every = max(1, int(self.signal_eval_interval_minutes) // max(1, int(self.intraday_bar_minutes)))
+
+        # Pre-build a daily normalized index lookup for O(1) prior-daily-feature
+        # selection per intraday timestamp.
+        daily_norm = full_features.index.normalize()
+        daily_arr = full_features.to_numpy(dtype=float)
 
         min_oos = max(1, int(self.test_window) // 4)
         window_start = 0
@@ -629,6 +665,7 @@ class AllocationBacktester:
                 min_train_bars_override=ovr,
             )
             regime_infos = list(hmm._regime_infos)
+            regime_name_by_id = {r.regime_id: r.regime_name for r in regime_infos}
 
             if shuffle_regimes and regime_infos:
                 ids = [x.regime_id for x in regime_infos]
@@ -645,24 +682,53 @@ class AllocationBacktester:
             oos_start_ts = valid_idx[is_end]
             oos_end_ts = valid_idx[oos_end - 1]
             day_start = pd.Timestamp(oos_start_ts).tz_convert(timezone.utc).normalize()
-            # Include the entire last OOS day plus a small spillover for
-            # post-close prints that some feeds carry.
             day_end = (
                 pd.Timestamp(oos_end_ts).tz_convert(timezone.utc).normalize()
                 + pd.Timedelta(days=1)
             )
+            # Skip folds whose OOS span ends strictly before replay_start.
+            # The HMM training daily slice is always strictly prior to its OOS
+            # span, so this only filters which folds *replay* — it never lets a
+            # fold peek at intraday data outside its OOS window.
+            if replay_start is not None:
+                rs_ts = pd.Timestamp(replay_start)
+                if rs_ts.tz is None:
+                    rs_ts = rs_ts.tz_localize(timezone.utc)
+                else:
+                    rs_ts = rs_ts.tz_convert(timezone.utc)
+                if day_end <= rs_ts.normalize():
+                    window_start += self.step_size
+                    continue
             mask = (intraday_bars.index >= day_start) & (intraday_bars.index < day_end)
             window_intraday = intraday_bars.loc[mask]
             if window_intraday.empty:
                 window_start += self.step_size
                 continue
 
-            fold_started = time.perf_counter()
-            for i, ts in enumerate(window_intraday.index):
-                row = window_intraday.iloc[i]
-                open_px = float(row["open"])
-                close_px = float(row["close"])
-                rng_pct = float(abs(float(row["high"]) - float(row["low"])) / max(abs(open_px), 1e-9))
+            # Locate the position of the first window bar in the full intraday
+            # index — lets us substitute positional slices for label-based ones
+            # in the hot loop.
+            try:
+                base_pos = int(intraday_bars.index.get_loc(window_intraday.index[0]))
+            except KeyError:
+                base_pos = int(intraday_bars.index.searchsorted(window_intraday.index[0]))
+
+            window_idx = window_intraday.index
+            window_open = window_intraday["open"].to_numpy(dtype=float)
+            window_high = window_intraday["high"].to_numpy(dtype=float)
+            window_low = window_intraday["low"].to_numpy(dtype=float)
+            window_close = window_intraday["close"].to_numpy(dtype=float)
+
+            # Per-day regime cache. Daily HMM features only update at daily
+            # close, so the regime for all 5-minute bars on day D is constant
+            # (it derives from features strictly before D).
+            day_regime_cache: Dict[pd.Timestamp, Dict[str, Any]] = {}
+
+            for i in range(len(window_idx)):
+                ts = window_idx[i]
+                open_px = float(window_open[i])
+                close_px = float(window_close[i])
+                rng_pct = float(abs(float(window_high[i]) - float(window_low[i])) / max(abs(open_px), 1e-9))
 
                 if pending_target is not None:
                     cash, shares, exec_meta = self._exec_rebalance(
@@ -688,11 +754,10 @@ class AllocationBacktester:
                 equity = cash + shares * close_px
                 current_alloc_now = (shares * close_px / equity) if equity != 0 else 0.0
 
-                # Daily regime as of strictly-prior closed daily bar (no look-ahead).
-                ts_day = pd.Timestamp(ts).tz_convert(timezone.utc).normalize()
-                prior_daily_features = full_features.loc[full_features.index < ts_day]
-                if len(prior_daily_features) < 2:
-                    # Not enough warmup to predict regime — only equity-track.
+                # Cadence gate: only evaluate strategy every ``eval_every`` bars.
+                # Bar 0 of every fold always evaluates so we don't lose the
+                # first-bar signal under e.g. 30-minute cadence.
+                if eval_every > 1 and (i % eval_every) != 0:
                     equity_rows.append(
                         {
                             "timestamp": ts,
@@ -706,23 +771,58 @@ class AllocationBacktester:
                     )
                     continue
 
-                probs = hmm.predict_regime_proba(prior_daily_features.to_numpy(dtype=float))[-1]
-                regime_id = int(np.argmax(probs))
-                if id_map:
-                    regime_id = int(id_map.get(regime_id, regime_id))
+                # Daily regime as of strictly-prior closed daily bar (no look-ahead).
+                # Cache result per ts_day to avoid repeated HMM prediction passes.
+                ts_day = pd.Timestamp(ts).tz_convert(timezone.utc).normalize()
+                cached = day_regime_cache.get(ts_day)
+                if cached is None:
+                    # Number of daily feature rows strictly before this day.
+                    prior_n = int(daily_norm.searchsorted(ts_day, side="left"))
+                    if prior_n < 2:
+                        day_regime_cache[ts_day] = {"insufficient": True}
+                        cached = day_regime_cache[ts_day]
+                    else:
+                        probs_full = hmm.predict_regime_proba(daily_arr[:prior_n])
+                        probs = probs_full[-1]
+                        regime_id = int(np.argmax(probs))
+                        if id_map:
+                            regime_id = int(id_map.get(regime_id, regime_id))
+                        cached = {
+                            "insufficient": False,
+                            "probs": probs,
+                            "regime_id": regime_id,
+                        }
+                        day_regime_cache[ts_day] = cached
+
+                if cached.get("insufficient"):
+                    equity_rows.append(
+                        {
+                            "timestamp": ts,
+                            "symbol": symbol,
+                            "cash": cash,
+                            "shares": shares,
+                            "close": close_px,
+                            "equity": equity,
+                            "allocation": current_alloc_now,
+                        }
+                    )
+                    continue
+
+                probs = cached["probs"]
+                regime_id = int(cached["regime_id"])
+                # Misclassification noise must remain per-bar (random) — apply
+                # after the per-day deterministic id is loaded.
                 if misclassification_noise_pct > 0.0 and rng.random() < float(misclassification_noise_pct):
                     others = [j for j in range(len(regime_infos)) if j != regime_id]
                     if others:
                         regime_id = int(rng.choice(others))
                 confidence = float(probs[regime_id]) if regime_id < len(probs) else float(np.max(probs))
-                regime_name = next(
-                    (r.regime_name for r in regime_infos if r.regime_id == regime_id),
-                    f"REGIME_{regime_id}",
-                )
+                regime_name = regime_name_by_id.get(regime_id, f"REGIME_{regime_id}")
 
                 # 5-minute bar history fed into strategy — STRICTLY ≤ current ts.
-                bar_history = intraday_bars.loc[:ts]
-                if len(bar_history) < min_intraday_rows:
+                pos = base_pos + i
+                bar_history_len = pos + 1
+                if bar_history_len < min_intraday_rows:
                     equity_rows.append(
                         {
                             "timestamp": ts,
@@ -735,6 +835,7 @@ class AllocationBacktester:
                         }
                     )
                     continue
+                bar_history = intraday_bars.iloc[:bar_history_len]
 
                 rs = self._safe_state(regime_id, confidence, probs)
                 signals = orchestrator.generate_signals(
@@ -852,18 +953,61 @@ class AllocationBacktester:
     ) -> BacktestRunResult:
         is_intraday = str(self.signal_timeframe).lower().startswith("5") or "min" in str(self.signal_timeframe).lower()
 
+        # Effective intraday fetch window: in validation mode the user can ask
+        # for a trailing N-day slice (daily HMM warmup still uses full range).
+        intraday_start = start
+        replay_start_ts: Optional[pd.Timestamp] = None
+        if is_intraday and self.validation_window_days and self.validation_window_days > 0:
+            try:
+                rs = pd.Timestamp(end) - pd.Timedelta(days=int(self.validation_window_days))
+                intraday_start = rs.to_pydatetime() if hasattr(rs, "to_pydatetime") else rs
+                replay_start_ts = pd.Timestamp(rs)
+            except Exception:
+                intraday_start = start
+                replay_start_ts = None
+
+        # Auto-extend the daily fetch start backwards so HMM has enough warmup
+        # to satisfy at least one IS/OOS fold ending inside the requested span.
+        # Required daily feature bars ≥ train_window + test_window; raw bars must
+        # add the z-score warmup (NaN tail) plus a small safety margin. We do
+        # this even outside validation mode when the requested range is too
+        # short — the previous behaviour silently crashed mid-run.
+        daily_start = start
+        warmup_needed_bars = int(self.train_window + self.test_window)
+        zscore_warmup = int(getattr(config.HMM, "feature_zscore_window", 252))
+        required_daily_bars = warmup_needed_bars + zscore_warmup + 32
+        # ~252 trading days / 365 calendar days → multiply trading-day budget by
+        # ~1.5× to land safely on a calendar window even with weekends/holidays.
+        required_calendar_days = int(required_daily_bars * 1.5)
+        try:
+            span_calendar = (pd.Timestamp(end) - pd.Timestamp(start)).days
+        except Exception:
+            span_calendar = 0
+        if is_intraday and span_calendar < required_calendar_days and provided_bars is None:
+            extended = pd.Timestamp(end) - pd.Timedelta(days=required_calendar_days)
+            daily_start = extended.to_pydatetime() if hasattr(extended, "to_pydatetime") else extended
+
         if is_intraday:
             # Daily bars drive HMM; intraday bars drive strategy/execution.
             daily_bars = (
                 provided_bars.copy()
                 if provided_bars is not None
-                else self.fetch_daily_bars(symbol, start, end)
+                else self.fetch_daily_bars(symbol, daily_start, end)
             )
             intraday_bars = (
                 provided_intraday_bars.copy()
                 if provided_intraday_bars is not None
-                else self.fetch_intraday_bars(symbol, start, end)
+                else self.fetch_intraday_bars(symbol, intraday_start, end)
             )
+            # When the caller supplies their own intraday frame, treat its first
+            # timestamp as the authoritative replay_start. The caller has
+            # already chosen the replay scope; validation_window_days has no
+            # additional effect here (and recording its value in metadata is
+            # enough). This keeps pre-existing test fixtures that supply
+            # ``provided_intraday_bars`` working unchanged.
+            effective_replay_start = replay_start_ts
+            if provided_intraday_bars is not None and not intraday_bars.empty:
+                effective_replay_start = pd.Timestamp(intraday_bars.index[0])
             eq_df, trades_df, regime_df = self._run_walk_forward_intraday(
                 symbol=symbol,
                 intraday_bars=intraday_bars,
@@ -871,6 +1015,7 @@ class AllocationBacktester:
                 shuffle_regimes=shuffle_regimes,
                 random_seed=random_seed,
                 misclassification_noise_pct=misclassification_noise_pct,
+                replay_start=effective_replay_start,
             )
             bars = daily_bars  # used downstream only as a reference
         else:
@@ -926,14 +1071,53 @@ class AllocationBacktester:
 
         # Capture timeframe metadata so consumers can tell which path produced
         # the run (daily-only vs. live-parity intraday + daily HMM).
+        live_parity = bool(
+            is_intraday
+            and int(self.signal_eval_interval_minutes) == int(self.intraday_bar_minutes)
+        )
         run_meta = {
             "symbol": symbol.upper(),
+            "mode": self.mode or ("validation" if is_intraday else "research"),
             "signal_timeframe": self.signal_timeframe,
             "hmm_timeframe": self.hmm_timeframe,
             "intraday_bar_minutes": self.intraday_bar_minutes if is_intraday else None,
+            "signal_eval_interval_minutes": (
+                int(self.signal_eval_interval_minutes) if is_intraday else None
+            ),
             "execution_cadence": (
                 f"{self.intraday_bar_minutes}m" if is_intraday else "1D"
             ),
+            "live_parity": live_parity,
+            "validation_window_days": int(self.validation_window_days) if is_intraday else 0,
+            "replay_start": (
+                pd.Timestamp(replay_start_ts).isoformat() if (is_intraday and replay_start_ts is not None) else None
+            ),
+            "intraday_fetch_window": (
+                {
+                    "start": pd.Timestamp(intraday_start).isoformat(),
+                    "end": pd.Timestamp(end).isoformat(),
+                    "rows": int(len(intraday_bars)),
+                }
+                if is_intraday else None
+            ),
+            "daily_warmup_window": (
+                {
+                    "start": pd.Timestamp(daily_start).isoformat(),
+                    "end": pd.Timestamp(end).isoformat(),
+                    "rows": int(len(bars)) if is_intraday else None,
+                    "extended_back_calendar_days": int(
+                        max(0, (pd.Timestamp(start) - pd.Timestamp(daily_start)).days)
+                    ),
+                }
+                if is_intraday else None
+            ),
+            "cache": {
+                "enabled": bool(self.cache_enabled),
+                "dir": str(self.cache_dir),
+                "requested_dir": str(getattr(self, "cache_dir_requested", self.cache_dir)),
+                "fallback_used": bool(getattr(self, "cache_fallback_used", False)),
+                "force_refresh": bool(self.force_refresh_cache),
+            },
             "fractional_shares": bool(self.fractional_shares),
             "initial_capital": float(self.initial_capital),
             "rebalance_threshold": float(self.rebalance_threshold),

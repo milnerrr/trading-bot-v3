@@ -11,6 +11,16 @@ def test_hmm_config_declares_daily_training_timeframe():
     assert str(config.HMM.training_timeframe).lower().find("day") >= 0
 
 
+def test_naive_intraday_index_coerces_to_utc():
+    """Live merge path must tolerate Alpaca-style tz-naive bar indices."""
+    from main import _utc_datetime_index
+
+    naive = pd.date_range("2024-01-02 14:00:00", periods=5, freq="5min")
+    utc_idx = _utc_datetime_index(naive)
+    assert str(utc_idx.tz) == "UTC"
+    assert utc_idx[0].hour == 14
+
+
 def test_feature_pipeline_used_for_daily_bars():
     idx = pd.date_range("2018-01-01", periods=400, freq="B", tz="UTC")
     w = np.arange(len(idx), dtype=float) * 0.01

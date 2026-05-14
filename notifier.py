@@ -55,49 +55,6 @@ class Notifier:
         self._send(embed)
         logger.info("Notified entry: %s %s @ %.2f", side, symbol, entry)
 
-    def notify_assessment(
-        self,
-        symbol: str,
-        sentiment: float,
-        long_count: int,
-        short_count: int,
-        confluence_required: int,
-        decision: str,
-        reason: str,
-        direction: Optional[str] = None,
-        confidence: int = 0,
-        close: Optional[float] = None,
-        rsi: Optional[float] = None,
-        confluence_total_slots: Optional[int] = None,
-    ) -> None:
-        """Legacy assessment hook (optional; regime logic may use structured logs instead)."""
-        normalized_decision = decision.lower()
-        decision_color = "2ecc71" if normalized_decision == "buy" else "f1c40f"
-        decision_emoji = "🟢" if normalized_decision == "buy" else "🟡"
-        embed = DiscordEmbed(
-            title=f"{decision_emoji} Assessment — {symbol}",
-            color=decision_color,
-        )
-        embed.add_embed_field(name="Decision", value=normalized_decision.upper(), inline=True)
-        embed.add_embed_field(name="Direction", value=(direction or "none").upper(), inline=True)
-        slots = confluence_total_slots if confluence_total_slots is not None else confluence_required
-        embed.add_embed_field(name="Confluence", value=f"{confidence}/{confluence_required}", inline=True)
-        embed.add_embed_field(name="Long Signals", value=f"{long_count}/{slots}", inline=True)
-        embed.add_embed_field(name="Short Signals", value=f"{short_count}/{slots}", inline=True)
-        embed.add_embed_field(name="Sentiment", value=f"{sentiment:.2f}", inline=True)
-        if close is not None:
-            embed.add_embed_field(name="Price", value=f"${close:.2f}", inline=True)
-        if rsi is not None:
-            embed.add_embed_field(name="RSI", value=f"{rsi:.1f}", inline=True)
-        embed.add_embed_field(name="Reason", value=reason, inline=False)
-        embed.set_footer(text=f"Mode: {config.MODE}")
-        embed.set_timestamp()
-        self._send(embed)
-        logger.info(
-            "Notified assessment: %s decision=%s direction=%s confluence=%d/%d reason=%s",
-            symbol, normalized_decision, direction or "none", confidence, confluence_required, reason,
-        )
-
     def notify_active_symbols(
         self,
         active: List[str],

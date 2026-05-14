@@ -47,6 +47,20 @@ logger = logging.getLogger(__name__)
 assessment_logger = logging.getLogger("bot.assessment")
 
 
+def _utc_datetime_index(idx: Any) -> pd.DatetimeIndex:
+    """Coerce a bar index to UTC-aware timestamps (Alpaca historical bars are often tz-naive)."""
+    di = pd.DatetimeIndex(idx)
+    if di.tz is None:
+        return di.tz_localize(timezone.utc)
+    return di.tz_convert(timezone.utc)
+
+
+def _journal_side(signal: Any) -> str:
+    raw = getattr(signal, "direction", "")
+    d = str(getattr(raw, "value", raw) if raw is not None else "").upper()
+    return "short" if d == "SHORT" else "long"
+
+
 def setup_logging() -> None:
     os.makedirs(LOG_DIR, exist_ok=True)
     formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT)
@@ -78,7 +92,12 @@ class TradingSystem:
         self.market_data = MarketDataClient()
         self.risk_manager = RiskManager(notifier=self.notifier)
         self.order_executor = BrokerOrderExecutor(alpaca_client=self.alpaca)
-        self.position_manager = BrokerPositionManager(alpaca_client=self.alpaca, circuit_breaker=self.risk_manager.circuit_breaker)
+        self.position_manager = BrokerPositionManager(
+            alpaca_client=self.alpaca,
+            circuit_breaker=self.risk_manager.circuit_breaker,
+            notifier=self.notifier,
+            trade_logger=self.trade_logger,
+        )
 
         self.hmm: Optional[VolatilityHmmEngine] = None
         self.strategy: Optional[StrategyOrchestrator] = None
@@ -147,7 +166,10 @@ class TradingSystem:
                 logger.error(traceback.format_exc())
                 self._save_state_snapshot()
                 self.monitoring_logger.log_alert("unhandled_runtime_exception", self._monitoring_context(), event_payload={"error": str(exc)})
-                self.notifier.notify_kill_switch("Unhandled runtime exception", self.trade_logger.get_daily_pnl())
+                brief = f"{type(exc).__name__}: {exc!s}"
+                if len(brief) > 1800:
+                    brief = brief[:1800] + "…"
+                self.notifier.notify_kill_switch(f"Unhandled runtime exception — {brief}", self.trade_logger.get_daily_pnl())
 
     def shutdown(self, reason: str) -> None:
         logger.info("Shutdown initiated: %s", reason)
@@ -250,6 +272,38 @@ class TradingSystem:
                 self._monitoring_context(),
                 event_payload={"symbol": sig.symbol, "status": result.status, "trade_id": result.trade_id},
             )
+            if result.status == "filled" and float(getattr(result, "filled_qty", 0.0) or 0.0) > 0.0:
+                ap = approved_signal
+                entry_px = float(result.fill_price or getattr(ap, "entry_price", 0.0) or 0.0)
+                stop_px = float(getattr(ap, "stop_loss", 0.0) or 0.0)
+                tp_raw = getattr(ap, "take_profit", None)
+                target_px = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else entry_px
+                side = _journal_side(ap)
+                try:
+                    self.trade_logger.log_entry(
+                        symbol=str(ap.symbol),
+                        entry_price=entry_px,
+                        qty=float(result.filled_qty),
+                        side=side,
+                        stop=stop_px,
+                        target=target_px,
+                        trigger_signals=str(getattr(ap, "strategy_name", "") or ""),
+                        sentiment_score=float(getattr(ap, "confidence", 0.0) or 0.0),
+                    )
+                except Exception as exc:
+                    logger.warning("trade_journal_entry_failed symbol=%s err=%s", ap.symbol, exc)
+                slots_left = max(0, int(config.RISK.max_daily_trades) - len(self.trade_logger.get_trades_today()))
+                try:
+                    self.notifier.notify_entry(
+                        symbol=str(ap.symbol),
+                        side=side,
+                        entry=entry_px,
+                        stop=stop_px,
+                        target=target_px,
+                        entries_remaining_today=slots_left,
+                    )
+                except Exception as exc:
+                    logger.warning("discord_entry_notify_failed symbol=%s err=%s", ap.symbol, exc)
 
         self._update_trailing_stops(regime_state)
         self._run_circuit_breaker_check(regime_state)
@@ -285,8 +339,9 @@ class TradingSystem:
         if intraday is None or intraday.empty or self._hmm_daily_bars is None or self._hmm_daily_bars.empty:
             return
         idx = intraday.index
-        day_anchor = pd.Timestamp(idx[-1]).tz_convert(timezone.utc).normalize()
-        norm_idx = pd.DatetimeIndex(idx).tz_convert(timezone.utc).normalize()
+        utc_idx = _utc_datetime_index(idx)
+        day_anchor = utc_idx[-1].normalize()
+        norm_idx = utc_idx.normalize()
         same = intraday.loc[norm_idx == day_anchor]
         if same.empty:
             return
@@ -295,7 +350,7 @@ class TradingSystem:
         low = float(same["low"].astype(float).min())
         c = float(same["close"].iloc[-1])
         v = float(same["volume"].astype(float).sum())
-        tail_ts = pd.Timestamp(same.index[-1]).tz_convert(timezone.utc).normalize()
+        tail_ts = _utc_datetime_index(same.index[-1]).normalize()
         partial = pd.DataFrame([[o, h, low, c, v]], columns=["open", "high", "low", "close", "volume"], index=[tail_ts])
         hist = self._hmm_daily_bars.copy()
         if hist.index.tz is None:
@@ -643,7 +698,10 @@ class TradingSystem:
         for sym in config.WATCHLIST:
             try:
                 bars = self.market_data.get_historical_bars(sym, tf, start, end)
-                self.bar_history[sym] = bars.tail(4000).copy()
+                df = bars.tail(4000).copy()
+                if not df.empty:
+                    df.index = pd.to_datetime(df.index, utc=True)
+                self.bar_history[sym] = df
             except Exception as exc:
                 logger.warning("failed to preload bars symbol=%s err=%s", sym, exc)
                 self.bar_history[sym] = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
@@ -827,6 +885,43 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument("--end", required=False, default="2024-12-31", help="YYYY-MM-DD")
     parser.add_argument("--compare", action="store_true", help="Run benchmark comparisons")
     parser.add_argument("--stress-test", action="store_true", help="Run stress testing scenarios")
+    parser.add_argument(
+        "--mode",
+        choices=["research", "validation"],
+        default=None,
+        help=(
+            "research = fast daily strategy-signal mode (signal_timeframe=1Day). "
+            "validation = 5-minute live-parity mode (signal_timeframe=5Min). "
+            "Default: config.BACKTEST.signal_timeframe."
+        ),
+    )
+    parser.add_argument(
+        "--signal-eval-interval-minutes",
+        type=int,
+        default=None,
+        help="Validation-mode strategy cadence. Default = intraday_bar_minutes (live parity).",
+    )
+    parser.add_argument(
+        "--validation-window-days",
+        type=int,
+        default=None,
+        help="Trailing N-day window for validation runs (daily HMM warmup still uses full span).",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable OHLCV bar cache for this run.",
+    )
+    parser.add_argument(
+        "--force-refresh-cache",
+        action="store_true",
+        help="Bypass cache reads and overwrite existing entries.",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default=None,
+        help="Cache directory (defaults to config.BACKTEST.cache_dir).",
+    )
     args = parser.parse_args(argv)
 
     from backtest.backtester import AllocationBacktester, print_backtest_header
@@ -839,7 +934,14 @@ def _run_backtest_cli(argv: list[str]) -> None:
 
     start = datetime.strptime(args.start, "%Y-%m-%d")
     end = datetime.strptime(args.end, "%Y-%m-%d")
-    bt = AllocationBacktester()
+    bt = AllocationBacktester(
+        mode=args.mode,
+        signal_eval_interval_minutes=args.signal_eval_interval_minutes,
+        validation_window_days=args.validation_window_days,
+        cache_enabled=(False if args.no_cache else None),
+        force_refresh_cache=(True if args.force_refresh_cache else None),
+        cache_dir=args.cache_dir,
+    )
     print_backtest_header(symbol, start, end, args.compare)
 
     if args.stress_test:

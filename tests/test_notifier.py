@@ -84,30 +84,6 @@ def test_notify_eod_summary(notifier):
         mock_instance.add_embed.assert_called_once()
 
 
-def test_notify_assessment(notifier):
-    """notify_assessment should send a structured assessment embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_assessment(
-            symbol="TSLA",
-            sentiment=0.71,
-            long_count=4,
-            short_count=1,
-            confluence_required=3,
-            decision="buy",
-            reason="Confluence met and order submitted",
-            direction="long",
-            confidence=4,
-            close=251.22,
-            rsi=62.4,
-        )
-        mock_instance.add_embed.assert_called_once()
-
-
 def test_no_webhook_url():
     """Should not crash when webhook URL is not set."""
     n = Notifier(webhook_url=None)
@@ -116,15 +92,6 @@ def test_no_webhook_url():
     n.notify_exit("TSLA", 50.0, "target")
     n.notify_kill_switch("test", -50.0)
     n.notify_eod_summary(0, 0, 0, 0.0, 0.0, 0)
-    n.notify_assessment(
-        symbol="TSLA",
-        sentiment=0.5,
-        long_count=2,
-        short_count=2,
-        confluence_required=3,
-        decision="skip",
-        reason="No confluence reached",
-    )
     n.notify_active_symbols([], ["TSLA", "NVDA"])
     n.notify_market_open(mode="paper", capital_usd=1000, entries_remaining_today=10, max_entries_per_day=10)
     n.notify_bot_started(

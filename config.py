@@ -307,6 +307,21 @@ class BacktestConfig:
           aligned with ``config.HMM.training_timeframe``.
       intraday_bar_minutes — Width of intraday bars when ``signal_timeframe`` is
           ``5Min`` (used to size fetch windows / synthetic generators in tests).
+      mode — Optional backtest mode. ``research`` = fast daily strategy-signal
+          path for parameter sweeps (signal_timeframe=1Day). ``validation`` =
+          5-minute live-parity path (signal_timeframe=5Min). When set, this
+          overrides ``signal_timeframe`` at backtester construction time. The
+          live runtime never reads this field.
+      cache_enabled — Cache OHLCV fetches on disk by (symbol, timeframe, range,
+          feed). Set False to disable, e.g. for debugging fetch issues.
+      cache_dir — Where Parquet/CSV cache files live. Created on demand.
+      force_refresh_cache — Bypass cache reads and overwrite existing entries.
+      signal_eval_interval_minutes — Evaluate strategy signals every N minutes
+          in validation mode. Default 5 preserves live parity. Larger values
+          (e.g. 15/30/60) run faster but are non-parity (recorded in metadata).
+      validation_window_days — When >0 and ``end`` is given, the start is
+          back-shifted so only the last N days are simulated in validation
+          mode. Daily HMM warmup still uses the full ``start``/``end`` window.
     """
 
     slippage_pct: float = 0.0005
@@ -322,6 +337,16 @@ class BacktestConfig:
     signal_timeframe: str = "5Min"
     hmm_timeframe: str = "1Day"
     intraday_bar_minutes: int = 5
+    # Mode (research/validation). Empty string = use explicit signal_timeframe.
+    mode: str = ""
+    # Cache layer for OHLCV downloads (research/validation share the same cache).
+    cache_enabled: bool = True
+    cache_dir: str = "data/backtest_cache"
+    force_refresh_cache: bool = False
+    # Signal evaluation cadence (validation default 5 = live parity).
+    signal_eval_interval_minutes: int = 5
+    # Windowed validation. 0 = simulate the full requested span.
+    validation_window_days: int = 0
 
 
 BACKTEST = BacktestConfig()

@@ -11,6 +11,8 @@ from typing import Any, Dict, Optional
 from alpaca.trading.stream import TradingStream
 
 from broker.alpaca_client import AlpacaClient
+from logger import TradeLogger
+from notifier import Notifier
 from risk_manager import CircuitBreaker, PortfolioState, PositionState
 
 logger = logging.getLogger(__name__)
@@ -43,10 +45,14 @@ class BrokerPositionManager:
         *,
         alpaca_client: Optional[AlpacaClient] = None,
         circuit_breaker: Optional[CircuitBreaker] = None,
+        notifier: Optional[Notifier] = None,
+        trade_logger: Optional[TradeLogger] = None,
     ) -> None:
         self.alpaca = alpaca_client or AlpacaClient()
         self.client = self.alpaca.client
         self.circuit_breaker = circuit_breaker or CircuitBreaker()
+        self.notifier = notifier
+        self.trade_logger = trade_logger
         self.positions: Dict[str, TrackedPosition] = {}
         self._ws_thread: Optional[threading.Thread] = None
         self._stream: Optional[TradingStream] = None
@@ -107,6 +113,26 @@ class BrokerPositionManager:
         elif event in {"canceled", "rejected"}:
             logger.info("trade_update event=%s symbol=%s", event, symbol)
 
+    def _notify_closed(self, symbol: str, exit_price: float, realized_pnl: float, reason: str = "fill") -> None:
+        if self.notifier is not None:
+            try:
+                self.notifier.notify_exit(symbol, realized_pnl, reason)
+            except Exception as exc:
+                logger.warning("discord_exit_notify_failed symbol=%s err=%s", symbol, exc)
+        if self.trade_logger is not None:
+            try:
+                open_trade = self.trade_logger.get_open_trade_by_symbol(symbol)
+                if open_trade:
+                    self.trade_logger.log_exit(
+                        trade_id=int(open_trade["id"]),
+                        exit_price=float(exit_price),
+                        pnl=float(realized_pnl),
+                        is_day_trade=True,
+                        status="closed",
+                    )
+            except Exception as exc:
+                logger.warning("trade_log_exit_failed symbol=%s err=%s", symbol, exc)
+
     def _handle_fill(self, data: Any) -> None:
         order = getattr(data, "order", None)
         symbol = str(getattr(order, "symbol", ""))
@@ -120,10 +146,11 @@ class BrokerPositionManager:
 
         if side == "buy":
             cur = self.positions.get(symbol)
+            fq = float(fill_qty)
             if cur is None:
                 self.positions[symbol] = TrackedPosition(
                     symbol=symbol,
-                    qty=fill_qty,
+                    qty=fq,
                     entry_price=fill_price,
                     entry_time=datetime.now(timezone.utc),
                     current_price=fill_price,
@@ -133,10 +160,22 @@ class BrokerPositionManager:
                     current_regime=regime_now,
                     side="long",
                 )
+            elif cur.side == "short":
+                prev_qty = float(cur.qty)
+                new_qty = max(prev_qty - fq, 0.0)
+                closed_qty = prev_qty - new_qty
+                cur.qty = new_qty
+                cur.current_price = fill_price
+                cur.unrealized_pnl = (cur.entry_price - fill_price) * new_qty if new_qty > 0 else 0.0
+                cur.current_regime = regime_now
+                if new_qty <= 0.0:
+                    realized = (cur.entry_price - fill_price) * closed_qty
+                    self.positions.pop(symbol, None)
+                    self._notify_closed(symbol, fill_price, realized, "fill")
             else:
-                new_qty = cur.qty + fill_qty
+                new_qty = cur.qty + fq
                 if new_qty > 0:
-                    cur.entry_price = ((cur.entry_price * cur.qty) + (fill_price * fill_qty)) / new_qty
+                    cur.entry_price = ((cur.entry_price * cur.qty) + (fill_price * fq)) / new_qty
                 cur.qty = new_qty
                 cur.current_price = fill_price
                 cur.current_regime = regime_now
@@ -144,12 +183,26 @@ class BrokerPositionManager:
             cur = self.positions.get(symbol)
             if cur is None:
                 return
-            cur.qty = max(cur.qty - fill_qty, 0.0)
-            cur.current_price = fill_price
-            cur.unrealized_pnl = (fill_price - cur.entry_price) * cur.qty
-            cur.current_regime = regime_now
-            if cur.qty <= 0.0:
-                self.positions.pop(symbol, None)
+            prev_qty = float(cur.qty)
+            fq = float(fill_qty)
+            if cur.side == "long":
+                new_qty = max(prev_qty - fq, 0.0)
+                closed_qty = prev_qty - new_qty
+                cur.qty = new_qty
+                cur.current_price = fill_price
+                cur.unrealized_pnl = (fill_price - cur.entry_price) * new_qty
+                cur.current_regime = regime_now
+                if new_qty <= 0.0:
+                    realized = (fill_price - cur.entry_price) * closed_qty
+                    self.positions.pop(symbol, None)
+                    self._notify_closed(symbol, fill_price, realized, "fill")
+            else:
+                cur.qty = max(cur.qty - fq, 0.0)
+                cur.current_price = fill_price
+                cur.unrealized_pnl = (fill_price - cur.entry_price) * cur.qty
+                cur.current_regime = regime_now
+                if cur.qty <= 0.0:
+                    self.positions.pop(symbol, None)
 
         self._update_circuit_breaker()
 
