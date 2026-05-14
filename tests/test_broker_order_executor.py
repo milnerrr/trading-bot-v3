@@ -10,6 +10,17 @@ from alpaca.trading.requests import StopOrderRequest
 from broker.order_executor import BrokerOrderExecutor
 
 
+def _short_signal():
+    d = SimpleNamespace(value="SHORT")
+    return SimpleNamespace(
+        symbol="BTC/USD",
+        direction=d,
+        entry_price=100.0,
+        stop_loss=105.0,
+        qty=0.01,
+    )
+
+
 def _long_signal():
     d = SimpleNamespace(value="LONG")
     return SimpleNamespace(
@@ -74,3 +85,42 @@ def test_submit_bracket_without_take_profit_uses_limit_then_stop_path():
     types = [c[0][0].type for c in ex.client.submit_order.call_args_list]
     assert OrderType.LIMIT in types
     assert OrderType.STOP in types
+
+
+def test_crypto_short_entry_rejected(monkeypatch):
+    monkeypatch.setattr("broker.order_executor.config.is_crypto_market", lambda: True)
+    alpaca = MagicMock()
+    ex = BrokerOrderExecutor(alpaca_client=alpaca)
+    ex.client = MagicMock()
+    r = ex.submit_order(_short_signal(), retry_market=False)
+    assert r.approved is False
+    assert "long-only" in (r.reason or "").lower()
+    ex.client.submit_order.assert_not_called()
+
+
+def test_crypto_fractional_market_order_uses_ioc(monkeypatch):
+    from alpaca.trading.enums import TimeInForce
+    from alpaca.trading.requests import MarketOrderRequest
+
+    monkeypatch.setattr("broker.order_executor.config.is_crypto_market", lambda: True)
+    d = SimpleNamespace(value="LONG")
+    sig = SimpleNamespace(
+        symbol="BTC/USD",
+        direction=d,
+        entry_price=100_000.0,
+        stop_loss=99_000.0,
+        qty=0.0001,
+        fractional=True,
+        notional=None,
+    )
+    alpaca = MagicMock()
+    ex = BrokerOrderExecutor(alpaca_client=alpaca)
+    ex.client = MagicMock()
+    filled = MagicMock(status=OrderStatus.FILLED, filled_qty="0.0001", filled_avg_price="100000")
+    ex.client.submit_order.return_value = MagicMock(id="o1")
+    ex.client.get_order_by_id.return_value = filled
+    with patch.object(ex, "_await_fill", return_value=filled):
+        ex.submit_order(sig, retry_market=False)
+    req = ex.client.submit_order.call_args[0][0]
+    assert isinstance(req, MarketOrderRequest)
+    assert req.time_in_force == TimeInForce.IOC

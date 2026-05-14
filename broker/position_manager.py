@@ -58,8 +58,8 @@ class BrokerPositionManager:
         self._stream: Optional[TradingStream] = None
         self.sync_on_startup()
 
-    def sync_on_startup(self) -> None:
-        """Reconcile tracked positions with broker state at launch."""
+    def _replace_positions_from_broker(self) -> int:
+        """Overwrite local cache from ``GET /v2/positions`` (source of truth)."""
         self.positions.clear()
         for p in self.alpaca.get_positions():
             symbol = str(p.symbol)
@@ -76,7 +76,18 @@ class BrokerPositionManager:
                 stop_level=0.0,
                 side="long" if float(p.qty) > 0 else "short",
             )
-        logger.info("position_sync_complete tracked=%d", len(self.positions))
+        return len(self.positions)
+
+    def sync_on_startup(self) -> None:
+        """Reconcile tracked positions with broker state at launch."""
+        n = self._replace_positions_from_broker()
+        logger.info("position_sync_complete tracked=%d", n)
+
+    def reconcile_from_broker(self, *, log: bool = True) -> None:
+        """Refresh local positions from REST (fills may not arrive on trade WS)."""
+        n = self._replace_positions_from_broker()
+        if log:
+            logger.info("position_reconcile_from_broker tracked=%d", n)
 
     def start_trade_updates(self) -> None:
         """Subscribe to websocket trade updates (fills/cancels/replacements)."""

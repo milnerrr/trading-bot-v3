@@ -25,6 +25,18 @@ from broker.alpaca_client import AlpacaClient
 logger = logging.getLogger(__name__)
 
 
+def _tif_entry_limit() -> TimeInForce:
+    """Alpaca crypto orders do not support ``day``; use ``gtc`` for resting limits."""
+
+    return TimeInForce.GTC if config.is_crypto_market() else TimeInForce.DAY
+
+
+def _tif_entry_market() -> TimeInForce:
+    """Alpaca crypto supports only ``gtc`` and ``ioc``; use ``ioc`` for immediate market."""
+
+    return TimeInForce.IOC if config.is_crypto_market() else TimeInForce.DAY
+
+
 def _is_fractional_qty(qty: float) -> bool:
     """True iff qty has a fractional component beyond float-noise.
 
@@ -82,8 +94,19 @@ class BrokerOrderExecutor:
         flagged ``fractional``), submit a simple market+DAY order and register a
         soft-stop instead of attaching a broker-side GTC stop. Alpaca rejects
         limit/bracket/GTC-stop combinations on fractional qty.
+
+        Crypto (``ASSET_MARKET=crypto``): long-only — short entries are rejected here
+        and in :class:`RiskManager`. Market entries use ``ioc`` and limits ``gtc`` per Alpaca
+        crypto TIF rules (``day`` is not accepted).
         """
         trade_id = self._new_trade_id(signal)
+        if self._crypto_short_blocked(signal):
+            return ExecutionResult(
+                False,
+                trade_id,
+                reason="Crypto long-only: short entries disabled",
+                status="rejected",
+            )
         symbol = str(getattr(signal, "symbol"))
         side = self._side_from_signal(signal)
         try:
@@ -116,7 +139,7 @@ class BrokerOrderExecutor:
             qty=qty,
             side=side,
             type=OrderType.LIMIT,
-            time_in_force=TimeInForce.DAY,
+            time_in_force=_tif_entry_limit(),
             limit_price=limit_price,
             client_order_id=f"{trade_id}-entry",
         )
@@ -147,7 +170,7 @@ class BrokerOrderExecutor:
             qty=qty,
             side=side,
             type=OrderType.MARKET,
-            time_in_force=TimeInForce.DAY,
+            time_in_force=_tif_entry_market(),
             client_order_id=f"{trade_id}-retry-mkt",
         )
         mkt = self.client.submit_order(mreq)
@@ -184,13 +207,16 @@ class BrokerOrderExecutor:
         qty: float,
         entry_price: float,
     ) -> ExecutionResult:
-        """Submit a simple market+DAY order for fractional qty; register soft stop on fill.
+        """Submit a simple market order for fractional qty; register soft stop on fill.
 
-        Alpaca constraints (May 2026 API):
+        Equities: ``day`` TIF on market (Alpaca fractional constraint).
+        Crypto: ``ioc`` TIF (``day`` is rejected for crypto).
+
+        Alpaca constraints (May 2026 API, equities):
         - Fractional shares: only ``MARKET`` or ``LIMIT`` type, ``DAY`` TIF, ``SIMPLE`` class.
         - Notional orders: only market+DAY+SIMPLE.
         - No bracket / OCO / OTO. No GTC stops on fractional positions.
-        We therefore submit market+DAY and track stops in :attr:`soft_stops`.
+        We track stops in :attr:`soft_stops`.
         """
         notional = getattr(signal, "notional", None)
         client_order_id = f"{trade_id}-frac-mkt"
@@ -200,7 +226,7 @@ class BrokerOrderExecutor:
                 notional=round(float(notional), 2),
                 side=side,
                 type=OrderType.MARKET,
-                time_in_force=TimeInForce.DAY,
+                time_in_force=_tif_entry_market(),
                 client_order_id=client_order_id,
             )
         else:
@@ -209,7 +235,7 @@ class BrokerOrderExecutor:
                 qty=round(float(qty), 9),
                 side=side,
                 type=OrderType.MARKET,
-                time_in_force=TimeInForce.DAY,
+                time_in_force=_tif_entry_market(),
                 client_order_id=client_order_id,
             )
         order = self.client.submit_order(req)
@@ -320,6 +346,13 @@ class BrokerOrderExecutor:
     def submit_bracket_order(self, signal: Any) -> ExecutionResult:
         """Entry + protective stop; optional take-profit only when set on the signal (regime exits otherwise)."""
         trade_id = self._new_trade_id(signal)
+        if self._crypto_short_blocked(signal):
+            return ExecutionResult(
+                False,
+                trade_id,
+                reason="Crypto long-only: short entries disabled",
+                status="rejected",
+            )
         symbol = str(getattr(signal, "symbol"))
         side = self._side_from_signal(signal)
         try:
@@ -348,7 +381,7 @@ class BrokerOrderExecutor:
                 qty=qty,
                 side=side,
                 type=OrderType.LIMIT,
-                time_in_force=TimeInForce.DAY,
+                time_in_force=_tif_entry_limit(),
                 limit_price=self._limit_price(entry_price, side),
                 order_class=OrderClass.BRACKET,
                 stop_loss=StopLossRequest(stop_price=round(stop, 2)),
@@ -362,7 +395,7 @@ class BrokerOrderExecutor:
                 qty=qty,
                 side=side,
                 type=OrderType.LIMIT,
-                time_in_force=TimeInForce.DAY,
+                time_in_force=_tif_entry_limit(),
                 limit_price=self._limit_price(entry_price, side),
                 client_order_id=f"{trade_id}-bracket-entry",
             )
@@ -558,6 +591,14 @@ class BrokerOrderExecutor:
                 # 9 dp matches Alpaca's fractional precision.
                 return round(float(notional_raw) / entry, 9)
         raise ValueError("Signal missing qty/shares/notional")
+
+    @staticmethod
+    def _crypto_short_blocked(signal: Any) -> bool:
+        if not config.is_crypto_market():
+            return False
+        raw = getattr(signal, "direction", "")
+        d = str(getattr(raw, "value", raw) if raw is not None else "").upper()
+        return d == "SHORT"
 
     def _side_from_signal(self, signal: Any) -> OrderSide:
         side = str(getattr(signal, "side", "")).lower()

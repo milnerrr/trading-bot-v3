@@ -49,6 +49,13 @@ assessment_logger = logging.getLogger("bot.assessment")
 
 def _utc_datetime_index(idx: Any) -> pd.DatetimeIndex:
     """Coerce a bar index to UTC-aware timestamps (Alpaca historical bars are often tz-naive)."""
+    if isinstance(idx, pd.Timestamp):
+        ts = idx
+        if ts.tz is None:
+            ts = ts.tz_localize(timezone.utc)
+        else:
+            ts = ts.tz_convert(timezone.utc)
+        return pd.DatetimeIndex([ts])
     di = pd.DatetimeIndex(idx)
     if di.tz is None:
         return di.tz_localize(timezone.utc)
@@ -126,9 +133,12 @@ class TradingSystem:
         self.monitoring_logger.log_main("account_verified", self._monitoring_context(), event_payload={"status": str(account.status)})
 
         logger.info("2) Checking market hours")
-        if not self.alpaca.is_market_open():
-            logger.warning("Market out of hours: no new entries until open")
-            self.event_notifier.notify_api_lost("Market currently out of hours", self._monitoring_context())
+        if getattr(config, "USE_EQUITY_SESSION_CLOCK", True):
+            if not self.alpaca.is_market_open():
+                logger.warning("Market out of hours: no new entries until open")
+                self.event_notifier.notify_api_lost("Market currently out of hours", self._monitoring_context())
+        else:
+            logger.info("Crypto mode (24/7): skipping US equity session gate for entries")
 
         logger.info("3) Loading persisted state snapshot")
         self._load_state_snapshot()
@@ -152,6 +162,7 @@ class TradingSystem:
 
     def run(self) -> None:
         self.running = True
+        logger.info("Main loop running; waiting for websocket bars (Alpaca crypto stream uses 1-minute bars)")
         while self.running:
             try:
                 bar = self.bar_events.get(timeout=1.0)
@@ -161,6 +172,13 @@ class TradingSystem:
                 self._maybe_weekly_retrain()
             except Empty:
                 self._check_feed_health()
+                now = datetime.now(timezone.utc)
+                nxt = getattr(self, "_idle_log_after", None)
+                if nxt is None or now >= nxt:
+                    self._idle_log_after = now + timedelta(seconds=120)
+                    th = getattr(self.market_data, "_stream_thread", None)
+                    alive = bool(th and th.is_alive())
+                    logger.info("Queue idle (no bar this poll); market_data_stream_thread_alive=%s", alive)
             except Exception as exc:
                 logger.error("Unhandled runtime error: %s", exc)
                 logger.error(traceback.format_exc())
@@ -189,6 +207,9 @@ class TradingSystem:
         self.position_manager.start_trade_updates()
 
     def _enqueue_bar(self, bar: Any) -> None:
+        if not getattr(self, "_logged_first_ws_bar", False):
+            self._logged_first_ws_bar = True
+            logger.info("First websocket bar received symbol=%s", getattr(bar, "symbol", ""))
         self.bar_events.put(bar)
 
     def _on_quote(self, quote: Any) -> None:
@@ -272,6 +293,8 @@ class TradingSystem:
                 self._monitoring_context(),
                 event_payload={"symbol": sig.symbol, "status": result.status, "trade_id": result.trade_id},
             )
+            if not self.dry_run and result.status == "filled":
+                self.position_manager.reconcile_from_broker(log=False)
             if result.status == "filled" and float(getattr(result, "filled_qty", 0.0) or 0.0) > 0.0:
                 ap = approved_signal
                 entry_px = float(result.fill_price or getattr(ap, "entry_price", 0.0) or 0.0)
@@ -350,7 +373,7 @@ class TradingSystem:
         low = float(same["low"].astype(float).min())
         c = float(same["close"].iloc[-1])
         v = float(same["volume"].astype(float).sum())
-        tail_ts = _utc_datetime_index(same.index[-1]).normalize()
+        tail_ts = _utc_datetime_index(same.index[-1]).normalize()[0]
         partial = pd.DataFrame([[o, h, low, c, v]], columns=["open", "high", "low", "close", "volume"], index=[tail_ts])
         hist = self._hmm_daily_bars.copy()
         if hist.index.tz is None:
@@ -478,7 +501,11 @@ class TradingSystem:
         return "|".join(sorted(parts)) if parts else ""
 
     def _compute_features(self, symbol: str) -> Optional[pd.DataFrame]:
-        """Standardized HMM features from **daily** bars (same timeframe as training). ``symbol`` ignored."""
+        """Standardized HMM features from **daily** bars (same timeframe as training). ``symbol`` ignored.
+
+        When ``config.REGIME_DAILY_CLOSES_UTC`` (crypto), daily bars follow **UTC** calendar
+        boundaries per Alpaca crypto dailies — not US RTH session days.
+        """
         _ = symbol
         return self._clean_daily_hmm_features()
 
@@ -660,6 +687,14 @@ class TradingSystem:
                 self._prime_hmm_online_from_daily_history()
             else:
                 self._maybe_step_hmm_regime_daily_for_symbol(self._hmm_symbol())
+            if self.current_regime_state is None:
+                logger.info("HMM regime unset after model load; priming from daily features")
+                self._prime_hmm_online_from_daily_history()
+            if self.current_regime_state is None:
+                logger.warning(
+                    "HMM has no current_regime_state after priming (daily history empty or unusable); "
+                    "live strategy evaluation stays idle until regime is available",
+                )
             return
 
         symbol = str(getattr(config.HMM, "training_symbol", "SPY") or "SPY").upper()
@@ -869,6 +904,8 @@ class TradingSystem:
         )
 
     def _print_session_summary(self) -> None:
+        # Trade-update websocket may not populate `positions` for all fills; REST is authoritative.
+        self.position_manager.reconcile_from_broker()
         logger.info(
             "Session summary: trades_today=%d daily_pnl=%.2f weekly_pnl=%.2f open_positions=%d",
             len(self.trade_logger.get_trades_today()),
@@ -974,6 +1011,12 @@ if __name__ == "__main__":
     system = TradingSystem(dry_run=bool(args.dry_run), dashboard=bool(args.dashboard))
 
     if args.train_only:
+        logger.info(
+            "HMM train-only: ASSET_MARKET=%s training_symbol=%s model_dir=%s (crypto uses UTC daily bars from Alpaca)",
+            getattr(config, "ASSET_MARKET", "equities"),
+            config.HMM.training_symbol,
+            config.HMM.model_dir,
+        )
         system._load_or_train_hmm(force_retrain=True)
         logger.info("Train-only complete")
         sys.exit(0)
