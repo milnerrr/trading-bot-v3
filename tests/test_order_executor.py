@@ -6,13 +6,13 @@ import pytest
 from alpaca.trading.enums import OrderClass, OrderStatus, OrderType
 
 import config
-from order_executor import OrderExecutor
+from archive.legacy_executors.order_executor import OrderExecutor
 
 
 @pytest.fixture
 def executor():
     """Create an OrderExecutor with mocked Alpaca client."""
-    with patch("order_executor.TradingClient") as MockClient:
+    with patch("archive.legacy_executors.order_executor.TradingClient") as MockClient:
         ex = OrderExecutor()
         ex.client = MockClient.return_value
         yield ex

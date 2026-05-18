@@ -157,6 +157,7 @@ class RegimeRoutingConfig:
     crash_label_set: Tuple[str, ...] = ("CRASH", "STRONG_BEAR")
     low_vol_rank_max: float = 0.33
     high_vol_rank_min: float = 0.67
+    reentry_cooldown_bars: int = 288
 
 
 @dataclass
@@ -269,6 +270,76 @@ class OrchestratorUncertaintyConfig:
 
 
 @dataclass
+class RegimeAllocationCapConfig:
+    """Hard ceiling on target allocation per regime label, applied after strategy + overlays.
+
+    The cap never increases allocation — if the strategy is already below the cap (or zero
+    on explicit exit), the cap is a no-op. Bull / strong-bull regimes default to no cap
+    (sentinel ``None``) so the strategy ladder is preserved unless explicitly tightened.
+
+    Defaults are asset-aware (crypto is more volatile than equities); see
+    ``_apply_crypto_preset``. Values are fractions (0.0 — 1.0).
+
+    Operator levers:
+      crash_cap / strong_bear_cap / bear_cap / weak_bear_cap / neutral_cap /
+      weak_bull_cap / bull_cap / strong_bull_cap / euphoria_cap — per-label ceilings.
+      Set to ``None`` to disable the cap for that label.
+    """
+
+    # Equities defaults (overridden in crypto preset below).
+    crash_cap: Optional[float] = 0.00
+    strong_bear_cap: Optional[float] = 0.10
+    bear_cap: Optional[float] = 0.35
+    weak_bear_cap: Optional[float] = 0.50
+    neutral_cap: Optional[float] = 0.65
+    weak_bull_cap: Optional[float] = None
+    bull_cap: Optional[float] = None
+    strong_bull_cap: Optional[float] = None
+    euphoria_cap: Optional[float] = 0.75
+
+    def cap_for_label(self, label: Optional[str]) -> Optional[float]:
+        """Return the cap for a regime label (case-insensitive), or ``None`` if uncapped."""
+        if not label:
+            return None
+        key = str(label).strip().upper()
+        return {
+            "CRASH": self.crash_cap,
+            "STRONG_BEAR": self.strong_bear_cap,
+            "BEAR": self.bear_cap,
+            "WEAK_BEAR": self.weak_bear_cap,
+            "NEUTRAL": self.neutral_cap,
+            "WEAK_BULL": self.weak_bull_cap,
+            "BULL": self.bull_cap,
+            "STRONG_BULL": self.strong_bull_cap,
+            "EUPHORIA": self.euphoria_cap,
+        }.get(key)
+
+
+@dataclass
+class EntryModeConfig:
+    """Entry timing inside permitted regimes (long-only crypto: bull/neutral).
+
+    Operator levers:
+      mode — "breakout" (signal-tick entry; legacy) or "dip" (intraday pullback entry).
+      dip_atr_mult — Required pullback from rolling high in 5m ATR units before dip fires.
+      dip_lookback_bars — Bars over which the rolling high is computed (288 = 24h on 5m).
+      dip_allowed_regimes — Macro labels where dip entries are allowed (case-insensitive).
+      dip_require_daily_trend — Require px > daily EMA50 before a dip entry fires.
+    """
+
+    mode: str = "dip"
+    dip_atr_mult: float = 1.5
+    dip_lookback_bars: int = 288
+    dip_allowed_regimes: Tuple[str, ...] = (
+        "WEAK_BULL",
+        "BULL",
+        "STRONG_BULL",
+        "EUPHORIA",
+    )
+    dip_require_daily_trend: bool = True
+
+
+@dataclass
 class StrategyConfig:
     """Vol-bucket overlay on HMM: see nested dataclass docstrings for operator levers per section."""
 
@@ -280,9 +351,46 @@ class StrategyConfig:
     shock: ShockDetectorConfig = field(default_factory=ShockDetectorConfig)
     rebalance: RebalanceConfig = field(default_factory=RebalanceConfig)
     orchestrator_uncertainty: OrchestratorUncertaintyConfig = field(default_factory=OrchestratorUncertaintyConfig)
+    regime_allocation_cap: RegimeAllocationCapConfig = field(default_factory=RegimeAllocationCapConfig)
+    entry_mode: EntryModeConfig = field(default_factory=EntryModeConfig)
 
 
 STRATEGY = StrategyConfig()
+
+
+# === Intraday crypto strategies ==============================================
+@dataclass
+class VWAPMRConfig:
+    z_window: int = 20
+    z_entry: float = -2.0
+    adx_max: float = 20.0
+    atr_pause_mult: float = 2.0
+    stop_atr_mult: float = 1.9
+    position_size_pct: float = 0.03
+
+
+@dataclass
+class EMAMomentumConfig:
+    adx_min: float = 25.0
+    volume_mult: float = 1.5
+    stop_atr_mult: float = 1.0
+    tp_atr_mult: float = 0.75
+    bear_bounce_atr_mult: float = 1.0
+    position_size_pct: float = 0.03
+
+
+@dataclass
+class IntradayConfig:
+    use_intraday_orchestrator: bool = False
+    default_strategy_mode: str = "orchestrated"
+    hmm_defensive_size_mult: float = 0.5
+    hmm_min_confidence: float = 0.55
+    cooldown_bars_after_stop: int = 12
+    vwap_mr: VWAPMRConfig = field(default_factory=VWAPMRConfig)
+    ema_momentum: EMAMomentumConfig = field(default_factory=EMAMomentumConfig)
+
+
+INTRADAY = IntradayConfig()
 
 
 # === Risk ====================================================================
@@ -300,12 +408,12 @@ class RiskConfig:
     max_exposure: float = 0.80
     max_leverage: float = 1.25
     default_leverage: float = 1.0
-    max_single_position: float = 0.15
+    max_single_position: float = 0.05
     max_sector_exposure: float = 0.30
     max_concurrent: int = 5
     max_daily_trades: int = 20
     min_cash_buffer: float = 0.20
-    min_position_usd: float = 20.0
+    min_position_usd: float = 0.05
     max_bid_ask_spread_pct: float = 0.005
     duplicate_signal_window_seconds: int = 60
     correlation_reduce: float = 0.70
@@ -323,6 +431,10 @@ class RiskConfig:
     consecutive_loss_cooldown_minutes: int = 30
     fractional_shares: bool = True
     fractional_min_qty: float = 0.001
+    min_expected_edge_vs_fees: float = 1.5
+    use_rolling_24h_daily_halt: bool = True
+    crypto_daily_loss_window_hours: int = 24
+    grid_max_exposure_pct: float = 0.35
 
 
 RISK = RiskConfig()
@@ -418,6 +530,14 @@ class ExecutionConfig:
       atr_mult_low_vol_bucket — Trailing multiplier when vol bucket is low third.
       atr_mult_mid_vol_bucket — Trailing multiplier when vol bucket is middle third.
       atr_mult_high_vol_bucket — Trailing multiplier when vol bucket is high third.
+      take_profit_mode — ``off`` (no TP), ``atr`` (entry ± TP_ATR_mult * ATR), or ``rr``
+          (R-multiple: entry + rr_multiple * |entry - stop|).
+      take_profit_rr_multiple — Reward-to-risk multiple used when mode=``rr``.
+      tp_atr_mult_low_vol_bucket — ATR-mode TP multiplier in the low-vol third.
+      tp_atr_mult_mid_vol_bucket — ATR-mode TP multiplier in the mid-vol third.
+      tp_atr_mult_high_vol_bucket — ATR-mode TP multiplier in the high-vol third.
+      crypto_commission_pct — Per-side commission applied to crypto trades in the
+          backtester (Alpaca taker tier is ~0.20%; tune as needed).
     """
 
     default_stop_atr_mult: float = 1.0
@@ -425,6 +545,12 @@ class ExecutionConfig:
     atr_mult_low_vol_bucket: float = 2.5
     atr_mult_mid_vol_bucket: float = 2.0
     atr_mult_high_vol_bucket: float = 1.5
+    take_profit_mode: str = "atr"
+    take_profit_rr_multiple: float = 2.0
+    tp_atr_mult_low_vol_bucket: float = 3.0
+    tp_atr_mult_mid_vol_bucket: float = 2.5
+    tp_atr_mult_high_vol_bucket: float = 2.0
+    crypto_commission_pct: float = 0.0025
 
 
 EXECUTION = ExecutionConfig()
@@ -447,15 +573,29 @@ def _apply_crypto_preset() -> None:
     sh.shock_range_threshold = 0.06
     sh.shock_vol_ratio_threshold = 2.0
     bs = STRATEGY.bucket_stops
-    bs.low_vol_stop_price_atr_mult = 4.0
-    bs.low_vol_stop_ema_atr_mult = 0.75
-    bs.mid_vol_stop_ema_atr_mult = 0.75
-    bs.high_vol_stop_ema_atr_mult = 1.5
+    bs.low_vol_stop_price_atr_mult = 8.0
+    bs.low_vol_stop_ema_atr_mult = 3.0
+    bs.mid_vol_stop_ema_atr_mult = 3.0
+    bs.high_vol_stop_ema_atr_mult = 4.0
     ex = EXECUTION
-    ex.default_stop_atr_mult = 1.25
-    ex.atr_mult_low_vol_bucket = 3.0
-    ex.atr_mult_mid_vol_bucket = 2.5
-    ex.atr_mult_high_vol_bucket = 2.0
+    ex.default_stop_atr_mult = 2.5
+    ex.atr_mult_low_vol_bucket = 5.0
+    ex.atr_mult_mid_vol_bucket = 4.0
+    ex.atr_mult_high_vol_bucket = 3.0
+    ex.tp_atr_mult_low_vol_bucket = 6.0
+    ex.tp_atr_mult_mid_vol_bucket = 5.0
+    ex.tp_atr_mult_high_vol_bucket = 4.0
+    cap = STRATEGY.regime_allocation_cap
+    cap.crash_cap = 0.00
+    cap.strong_bear_cap = 0.00
+    cap.bear_cap = 0.10
+    cap.weak_bear_cap = 0.20
+    cap.neutral_cap = 0.30
+    cap.weak_bull_cap = 0.45
+    cap.bull_cap = 0.60
+    cap.strong_bull_cap = 0.70
+    cap.euphoria_cap = 0.40
+    INTRADAY.use_intraday_orchestrator = True
 
 
 _apply_crypto_preset()

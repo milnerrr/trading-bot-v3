@@ -25,6 +25,7 @@ from backtest.stress_test import StressTester
 from broker.alpaca_client import AlpacaClient
 from broker.order_executor import BrokerOrderExecutor
 from broker.position_manager import BrokerPositionManager
+from core.intraday_orchestrator import IntradayOrchestrator
 from core.regime_strategies import Direction, StrategyOrchestrator
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from data.market_data import MarketDataClient
@@ -42,6 +43,14 @@ LOG_DIR = os.path.join(os.path.dirname(__file__), "data", "logs")
 MODEL_PATH = os.path.join(os.path.dirname(__file__), config.HMM.model_dir, "volatility_hmm.pkl")
 STATE_SNAPSHOT_PATH = os.path.join(os.path.dirname(__file__), "state_snapshot.json")
 DASHBOARD_STATE_PATH = os.path.join(os.path.dirname(__file__), "data", "monitoring", "dashboard_state.json")
+
+# Soft stop/TP heartbeat evaluator. Runs from the main loop regardless of
+# bar arrival, so soft exits still fire when the live bar feed is paused/quiet
+# (e.g. websocket gap, off-watchlist symbol still in soft_stops).
+HEARTBEAT_SOFT_EXIT_SECONDS = 30
+# Regime-only poll cadence for HMM training-symbol daily updates when the
+# regime proxy (e.g. SPY) is not in the live watchlist.
+HEARTBEAT_REGIME_POLL_SECONDS = 600
 
 logger = logging.getLogger(__name__)
 assessment_logger = logging.getLogger("bot.assessment")
@@ -104,10 +113,12 @@ class TradingSystem:
             circuit_breaker=self.risk_manager.circuit_breaker,
             notifier=self.notifier,
             trade_logger=self.trade_logger,
+            order_executor=self.order_executor,
+            monitoring_logger=self.monitoring_logger,
         )
 
         self.hmm: Optional[VolatilityHmmEngine] = None
-        self.strategy: Optional[StrategyOrchestrator] = None
+        self.strategy: Optional[Any] = None
         self.current_regime_state: Optional[Any] = None
         self.running = False
         self.pause_signals = False
@@ -170,8 +181,12 @@ class TradingSystem:
                 self._on_new_bar(bar)
                 self._check_feed_health()
                 self._maybe_weekly_retrain()
+                self._heartbeat_soft_exits()
+                self._heartbeat_regime_poll()
             except Empty:
                 self._check_feed_health()
+                self._heartbeat_soft_exits()
+                self._heartbeat_regime_poll()
                 now = datetime.now(timezone.utc)
                 nxt = getattr(self, "_idle_log_after", None)
                 if nxt is None or now >= nxt:
@@ -236,14 +251,7 @@ class TradingSystem:
         bars_map = {sym: df for sym, df in self.bar_history.items() if len(df) >= 250}
         if not bars_map:
             return
-        self.strategy = self.strategy or StrategyOrchestrator(list(self.hmm._regime_infos))
-        signals = self.strategy.generate_signals(
-            symbols=list(bars_map.keys()),
-            bars=bars_map,
-            regime_state=regime_state,
-            is_flickering=bool(regime_state.flickering),
-            current_allocations_pct=self._current_allocations_pct(),
-        )
+        signals = self._generate_live_signals(bars_map, regime_state)
 
         state = self._build_portfolio_state()
         for sig in signals:
@@ -312,6 +320,9 @@ class TradingSystem:
                         target=target_px,
                         trigger_signals=str(getattr(ap, "strategy_name", "") or ""),
                         sentiment_score=float(getattr(ap, "confidence", 0.0) or 0.0),
+                        order_id=str(getattr(result, "order_id", "") or "") or None,
+                        trade_id=str(getattr(result, "trade_id", "") or "") or None,
+                        asset_market=str(getattr(config, "ASSET_MARKET", "equities") or "equities"),
                     )
                 except Exception as exc:
                     logger.warning("trade_journal_entry_failed symbol=%s err=%s", ap.symbol, exc)
@@ -545,12 +556,67 @@ class TradingSystem:
         self.event_notifier.notify_circuit_breaker("halt_active", state.drawdown, self._monitoring_context())
         self.order_executor.close_all_positions()
 
+    def _init_strategy_orchestrator(self) -> None:
+        if getattr(config.INTRADAY, "use_intraday_orchestrator", False):
+            self.strategy = IntradayOrchestrator(
+                use_hmm_overlay=True,
+                strategy_filter=str(getattr(config.INTRADAY, "default_strategy_mode", "orchestrated")),
+            )
+        elif self.hmm is not None:
+            self.strategy = StrategyOrchestrator(list(self.hmm._regime_infos))
+
+    def _generate_live_signals(self, bars_map: Dict[str, pd.DataFrame], regime_state: Any) -> List[Any]:
+        orch = self.strategy
+        if orch is None and self.hmm is not None:
+            self._init_strategy_orchestrator()
+            orch = self.strategy
+        if orch is None:
+            return []
+        if isinstance(orch, IntradayOrchestrator):
+            state = self._build_portfolio_state()
+            out: List[Any] = []
+            for sym, df in bars_map.items():
+                sigs = orch.generate_signals(
+                    sym,
+                    df,
+                    regime_state=regime_state,
+                    bar_timestamp=df.index[-1] if len(df) else None,
+                    portfolio_equity=float(state.equity),
+                )
+                out.extend(sigs)
+            return out
+        return orch.generate_signals(
+            symbols=list(bars_map.keys()),
+            bars=bars_map,
+            regime_state=regime_state,
+            is_flickering=bool(regime_state.flickering),
+            current_allocations_pct=self._current_allocations_pct(),
+        )
+
+    def _record_orchestrator_stop_out(self, sym: str) -> None:
+        """Update strategy orchestrator stop-out cooldown after a soft stop fill."""
+        orch = self.strategy
+        if orch is None:
+            return
+        bh = self.bar_history.get(sym)
+        if bh is not None and len(bh.index):
+            last_ts = bh.index[-1]
+            orch.record_stop_out(sym, bar_time=pd.Timestamp(last_ts).to_pydatetime())
+        else:
+            orch.record_stop_out(sym)
+
     def _update_trailing_stops(self, regime_state: Any) -> None:
         if self.dry_run:
             return
-        orch = self.strategy or StrategyOrchestrator(list(self.hmm._regime_infos))  # type: ignore[union-attr]
+        orch = self.strategy
+        if orch is None and self.hmm is not None:
+            self._init_strategy_orchestrator()
+            orch = self.strategy
         rid = int(getattr(regime_state, "state_id", 0))
-        score = float(orch.vol_position_score(rid))
+        if orch is not None and hasattr(orch, "vol_position_score"):
+            score = float(orch.vol_position_score(rid))
+        else:
+            score = 0.5
         ex = config.EXECUTION
         if score <= 1.0 / 3.0:
             mult = float(ex.atr_mult_low_vol_bucket)
@@ -589,12 +655,14 @@ class TradingSystem:
         }
         triggered = self.order_executor.evaluate_soft_stops(last_prices)
         for sym, outcome in triggered.items():
-            if outcome == "closed":
+            if outcome in ("closed", "closed_stop", "closed_tp"):
                 self.monitoring_logger.log_alert(
                     "soft_stop_triggered",
                     self._monitoring_context(),
-                    event_payload={"symbol": sym, "price": last_prices.get(sym)},
+                    event_payload={"symbol": sym, "price": last_prices.get(sym), "outcome": outcome},
                 )
+            if outcome == "closed_stop":
+                self._record_orchestrator_stop_out(sym)
 
     def _build_portfolio_state(self) -> PortfolioState:
         t0 = time.perf_counter()
@@ -635,6 +703,92 @@ class TradingSystem:
         eq = max(state.equity, 1e-9)
         return {p.symbol: float(p.market_value) / eq for p in state.positions}
 
+    def _heartbeat_soft_exits(self) -> None:
+        """Evaluate soft stops/TPs even when bars are quiet.
+
+        Crypto / fractional positions rely on bot-side soft stops + take-profits.
+        Before this heartbeat, they only fired inside ``_on_new_bar`` — so a
+        websocket feed drop or any quiet period left those positions unprotected.
+        Polls at most every ``HEARTBEAT_SOFT_EXIT_SECONDS`` (default 30s) using
+        the latest cached quote per symbol (or, if no quote is cached, the most
+        recent close from ``bar_history``). Cheap enough to run every loop iter.
+        """
+        now = datetime.now(timezone.utc)
+        nxt = getattr(self, "_heartbeat_soft_exits_after", None)
+        if nxt is not None and now < nxt:
+            return
+        self._heartbeat_soft_exits_after = now + timedelta(seconds=HEARTBEAT_SOFT_EXIT_SECONDS)
+        soft_stops = getattr(self.order_executor, "soft_stops", {}) or {}
+        if not soft_stops:
+            return
+        last_prices: Dict[str, float] = {}
+        for sym in soft_stops.keys():
+            q = self.quote_cache.get(sym)
+            px = None
+            if q is not None:
+                bid = getattr(q, "bid_price", None) or getattr(q, "bid", None)
+                ask = getattr(q, "ask_price", None) or getattr(q, "ask", None)
+                if bid and ask:
+                    try:
+                        px = (float(bid) + float(ask)) / 2.0
+                    except (TypeError, ValueError):
+                        px = None
+            if px is None:
+                df = self.bar_history.get(sym)
+                if df is not None and not df.empty:
+                    try:
+                        px = float(df["close"].iloc[-1])
+                    except Exception:
+                        px = None
+            if px is not None and px > 0:
+                last_prices[sym] = float(px)
+        if not last_prices:
+            return
+        triggered = self.order_executor.evaluate_soft_stops(last_prices)
+        for sym, outcome in triggered.items():
+            if outcome in {"closed_stop", "closed_tp", "closed"}:
+                self.monitoring_logger.log_alert(
+                    "soft_exit_heartbeat",
+                    self._monitoring_context(),
+                    event_payload={
+                        "symbol": sym,
+                        "outcome": outcome,
+                        "price": last_prices.get(sym),
+                    },
+                )
+                try:
+                    self.position_manager.reconcile_from_broker(log=False)
+                except Exception as exc:
+                    logger.warning("heartbeat reconcile failed err=%s", exc)
+            if outcome == "closed_stop":
+                self._record_orchestrator_stop_out(sym)
+
+    def _heartbeat_regime_poll(self) -> None:
+        """Refresh the HMM training-symbol daily history when the watchlist
+        doesn't include the regime symbol.
+
+        Without this fallback, multi-symbol equity setups where SPY (the regime
+        proxy) is not subscribed to live bars would never advance the regime,
+        because `_maybe_step_hmm_regime_daily_for_symbol` only runs when the
+        incoming bar's symbol matches the HMM training symbol. Polls at most
+        every ``HEARTBEAT_REGIME_POLL_SECONDS`` (default 600s).
+        """
+        if self.hmm is None:
+            return
+        now = datetime.now(timezone.utc)
+        nxt = getattr(self, "_heartbeat_regime_poll_after", None)
+        if nxt is not None and now < nxt:
+            return
+        self._heartbeat_regime_poll_after = now + timedelta(seconds=HEARTBEAT_REGIME_POLL_SECONDS)
+        sym = self._hmm_symbol()
+        if sym in [s.upper() for s in (config.WATCHLIST or [])]:
+            return  # regime symbol is already subscribed via WS
+        try:
+            self._refresh_hmm_daily_history_from_market()
+            self._maybe_step_hmm_regime_daily_for_symbol(sym)
+        except Exception as exc:
+            logger.warning("regime poll failed symbol=%s err=%s", sym, exc)
+
     def _check_feed_health(self) -> None:
         age = datetime.now(timezone.utc) - self.last_bar_received_at
         if age > timedelta(minutes=15):
@@ -669,7 +823,7 @@ class TradingSystem:
 
         if not retrain:
             self.hmm = VolatilityHmmEngine.load(MODEL_PATH)
-            self.strategy = StrategyOrchestrator(list(self.hmm._regime_infos))
+            self._init_strategy_orchestrator()
             self.last_retrain_at = datetime.fromtimestamp(os.path.getmtime(MODEL_PATH), tz=timezone.utc)
             td = self.hmm._training_meta.get("training_date")
             if td:
@@ -716,7 +870,7 @@ class TradingSystem:
         self.hmm = VolatilityHmmEngine()
         self.hmm.fit(clean_z.to_numpy(dtype=float), clean_lr.to_numpy(dtype=float))
         self.hmm.save(MODEL_PATH)
-        self.strategy = StrategyOrchestrator(list(self.hmm._regime_infos))
+        self._init_strategy_orchestrator()
         self.last_retrain_at = datetime.now(timezone.utc)
         self._hmm_closed_bars_since_retrain = 0
         self._hmm_last_closed_bar_ts = None
@@ -916,12 +1070,35 @@ class TradingSystem:
 
 
 def _run_backtest_cli(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(description="Allocation walk-forward backtest")
-    parser.add_argument("--symbols", required=True, help="Comma-separated symbols (first symbol is used)")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Allocation walk-forward backtest. "
+            "Precedence: CLI flag > environment variable > config.BACKTEST default. "
+            "Asset class is controlled by ASSET_MARKET env var or --asset-market."
+        )
+    )
+    parser.add_argument(
+        "--symbols",
+        required=True,
+        help=(
+            "Comma-separated symbols. Each symbol is backtested independently and the per-symbol "
+            "results are saved under their own timestamped output directories."
+        ),
+    )
     parser.add_argument("--start", required=False, default="2019-01-01", help="YYYY-MM-DD")
     parser.add_argument("--end", required=False, default="2024-12-31", help="YYYY-MM-DD")
     parser.add_argument("--compare", action="store_true", help="Run benchmark comparisons")
     parser.add_argument("--stress-test", action="store_true", help="Run stress testing scenarios")
+    parser.add_argument(
+        "--asset-market",
+        choices=["equities", "crypto"],
+        default=None,
+        help=(
+            "Override ASSET_MARKET env var for this run; reapplies the crypto preset "
+            "(BTC/USD symbol/training, wider stops, soft TIF) when set to crypto. "
+            "Note: re-imports config to flip presets."
+        ),
+    )
     parser.add_argument(
         "--mode",
         choices=["research", "validation"],
@@ -944,22 +1121,59 @@ def _run_backtest_cli(argv: list[str]) -> None:
         default=None,
         help="Trailing N-day window for validation runs (daily HMM warmup still uses full span).",
     )
+    parser.add_argument("--no-cache", action="store_true", help="Disable OHLCV bar cache for this run.")
+    parser.add_argument("--force-refresh-cache", action="store_true", help="Bypass cache reads and overwrite entries.")
+    parser.add_argument("--cache-dir", default=None, help="Cache directory (defaults to config.BACKTEST.cache_dir).")
+    parser.add_argument("--rebalance-threshold", type=float, default=None,
+                        help="Override STRATEGY.rebalance.rebalance_threshold for this run.")
+    parser.add_argument("--initial-capital", type=float, default=None,
+                        help="Starting capital (default config.BACKTEST.initial_capital).")
+    parser.add_argument("--train-window", type=int, default=None,
+                        help="Walk-forward IS window size in daily bars.")
+    parser.add_argument("--test-window", type=int, default=None,
+                        help="Walk-forward OOS window size in daily bars.")
+    parser.add_argument("--step-size", type=int, default=None,
+                        help="Walk-forward step size between folds, in daily bars.")
+    parser.add_argument("--commission-pct", type=float, default=None,
+                        help="Per-trade commission percentage on notional (e.g. 0.002 = 0.20%). "
+                             "Defaults to config.EXECUTION.crypto_commission_pct for crypto runs, 0 otherwise.")
+    parser.add_argument("--no-simulate-exits", action="store_true",
+                        help="Disable intra-bar stop/take-profit fill simulation (legacy allocation-only mode).")
+    parser.add_argument("--tp-mode", choices=["off", "atr", "rr"], default=None,
+                        help="Override EXECUTION.take_profit_mode (off / atr / rr).")
+    parser.add_argument("--tp-rr-multiple", type=float, default=None,
+                        help="Reward-to-risk multiple when --tp-mode=rr.")
     parser.add_argument(
-        "--no-cache",
-        action="store_true",
-        help="Disable OHLCV bar cache for this run.",
-    )
-    parser.add_argument(
-        "--force-refresh-cache",
-        action="store_true",
-        help="Bypass cache reads and overwrite existing entries.",
-    )
-    parser.add_argument(
-        "--cache-dir",
+        "--strategy",
         default=None,
-        help="Cache directory (defaults to config.BACKTEST.cache_dir).",
+        choices=["orchestrated", "vwap_mr", "ema_momentum", "all"],
+        help="Intraday strategy mode (discrete engine). Default: orchestrated when crypto preset active.",
+    )
+    parser.add_argument(
+        "--fast-regime-only",
+        action="store_true",
+        help="Backtest without HMM size/veto overlay.",
+    )
+    parser.add_argument(
+        "--signal-timeframe",
+        choices=["1m", "5m", "1Min", "5Min"],
+        default=None,
+        help="Intraday signal bar width for discrete backtest.",
     )
     args = parser.parse_args(argv)
+
+    # Asset-market override (re-import config so the crypto preset re-applies).
+    if args.asset_market is not None:
+        os.environ["ASSET_MARKET"] = str(args.asset_market)
+        import importlib
+        import config as _cfg
+        importlib.reload(_cfg)
+        globals()["config"] = _cfg
+
+    if args.tp_mode is not None:
+        config.EXECUTION.take_profit_mode = args.tp_mode
+    if args.tp_rr_multiple is not None:
+        config.EXECUTION.take_profit_rr_multiple = float(args.tp_rr_multiple)
 
     from backtest.backtester import AllocationBacktester, print_backtest_header
     from backtest.stress_test import StressTester
@@ -967,25 +1181,60 @@ def _run_backtest_cli(argv: list[str]) -> None:
     symbols = [s.strip().upper() for s in str(args.symbols).split(",") if s.strip()]
     if not symbols:
         raise ValueError("--symbols must include at least one symbol")
-    symbol = symbols[0]
 
     start = datetime.strptime(args.start, "%Y-%m-%d")
     end = datetime.strptime(args.end, "%Y-%m-%d")
-    bt = AllocationBacktester(
-        mode=args.mode,
-        signal_eval_interval_minutes=args.signal_eval_interval_minutes,
-        validation_window_days=args.validation_window_days,
-        cache_enabled=(False if args.no_cache else None),
-        force_refresh_cache=(True if args.force_refresh_cache else None),
-        cache_dir=args.cache_dir,
-    )
-    print_backtest_header(symbol, start, end, args.compare)
 
-    if args.stress_test:
-        st = StressTester(bt)
-        st.run_all(symbol=symbol, start=start, end=end)
-    else:
-        bt.run(symbol=symbol, start=start, end=end, compare=bool(args.compare))
+    def _make_backtester() -> AllocationBacktester:
+        kw: Dict[str, Any] = dict(
+            mode=args.mode,
+            signal_eval_interval_minutes=args.signal_eval_interval_minutes,
+            validation_window_days=args.validation_window_days,
+            cache_enabled=(False if args.no_cache else None),
+            force_refresh_cache=(True if args.force_refresh_cache else None),
+            cache_dir=args.cache_dir,
+            simulate_exits=(False if args.no_simulate_exits else True),
+        )
+        if args.rebalance_threshold is not None:
+            kw["rebalance_threshold"] = float(args.rebalance_threshold)
+        if args.initial_capital is not None:
+            kw["initial_capital"] = float(args.initial_capital)
+        if args.train_window is not None:
+            kw["train_window"] = int(args.train_window)
+        if args.test_window is not None:
+            kw["test_window"] = int(args.test_window)
+        if args.step_size is not None:
+            kw["step_size"] = int(args.step_size)
+        if args.commission_pct is not None:
+            kw["commission_pct"] = float(args.commission_pct)
+        if args.strategy is not None:
+            kw["intraday_strategy"] = str(args.strategy)
+        if args.fast_regime_only:
+            kw["fast_regime_only"] = True
+        if args.signal_timeframe is not None:
+            tf = str(args.signal_timeframe).lower()
+            kw["signal_timeframe"] = "1Min" if tf in ("1m", "1min") else "5Min"
+            kw["intraday_bar_minutes"] = 1 if tf in ("1m", "1min") else 5
+        return AllocationBacktester(**kw)
+
+    if len(symbols) > 1:
+        logger.info("Multi-symbol backtest: %d symbols (%s) — running each independently", len(symbols), ",".join(symbols))
+
+    last_failure: Optional[Exception] = None
+    for sym in symbols:
+        bt = _make_backtester()
+        print_backtest_header(sym, start, end, args.compare)
+        try:
+            if args.stress_test:
+                st = StressTester(bt)
+                st.run_all(symbol=sym, start=start, end=end)
+            else:
+                bt.run(symbol=sym, start=start, end=end, compare=bool(args.compare))
+        except Exception as exc:
+            logger.error("backtest failed symbol=%s err=%s", sym, exc)
+            last_failure = exc
+    if last_failure is not None and len(symbols) == 1:
+        raise last_failure
 
 
 if __name__ == "__main__":

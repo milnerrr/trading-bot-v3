@@ -1,9 +1,14 @@
-"""SQLite trade journal — logs entries, exits, and P&L (optional same-day flag per row)."""
+"""SQLite trade journal — logs entries, exits, and P&L (optional same-day flag per row).
+
+Columns ``order_id``, ``trade_id`` and ``asset_market`` were added later; the
+``_init_db`` migration adds them in place for any pre-existing DBs so live state
+is preserved across upgrades.
+"""
 
 import logging
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -26,9 +31,20 @@ CREATE TABLE IF NOT EXISTS trades (
     trigger_signals TEXT,
     sentiment_score REAL,
     is_day_trade  INTEGER DEFAULT 0,
-    status        TEXT    NOT NULL DEFAULT 'open'
+    status        TEXT    NOT NULL DEFAULT 'open',
+    order_id      TEXT,
+    trade_id      TEXT,
+    asset_market  TEXT
 );
 """
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _utcnow_date() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 class TradeLogger:
@@ -40,10 +56,16 @@ class TradeLogger:
         self._init_db()
 
     def _init_db(self) -> None:
-        """Create the trades table if it doesn't exist."""
+        """Create the trades table if it doesn't exist; auto-migrate older DBs."""
         try:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(CREATE_TABLE_SQL)
+                cur = conn.execute("PRAGMA table_info(trades)")
+                existing_cols = {row[1] for row in cur.fetchall()}
+                for col in ("order_id", "trade_id", "asset_market"):
+                    if col not in existing_cols:
+                        conn.execute(f"ALTER TABLE trades ADD COLUMN {col} TEXT")
+                        logger.info("Trade journal migrated: added column %s", col)
                 conn.commit()
             logger.info("Trade journal initialised at %s", self.db_path)
         except sqlite3.Error as e:
@@ -66,26 +88,38 @@ class TradeLogger:
         target: float,
         trigger_signals: str = "",
         sentiment_score: float = 0.0,
+        *,
+        order_id: Optional[str] = None,
+        trade_id: Optional[str] = None,
+        asset_market: Optional[str] = None,
     ) -> int:
-        """Log a new trade entry. Returns the row id."""
-        entry_time = datetime.utcnow().isoformat()
+        """Log a new trade entry. Returns the row id.
+
+        ``order_id`` / ``trade_id`` carry the Alpaca order id and the bot's
+        own trade_id (assigned by :class:`BrokerOrderExecutor`) so the journal
+        can be reconciled against broker history. ``asset_market`` is the asset
+        class at write time (``equities``/``crypto``) for cross-mode audits.
+        """
+        entry_time = _utcnow_iso()
         try:
             with self._connect() as conn:
                 cursor = conn.execute(
                     """INSERT INTO trades
                        (symbol, entry_time, entry_price, qty, side, stop, target,
-                        trigger_signals, sentiment_score, status)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')""",
+                        trigger_signals, sentiment_score, status,
+                        order_id, trade_id, asset_market)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
                     (symbol, entry_time, entry_price, qty, side, stop, target,
-                     trigger_signals, sentiment_score),
+                     trigger_signals, sentiment_score,
+                     order_id, trade_id, asset_market),
                 )
                 conn.commit()
-                trade_id = cursor.lastrowid
+                row_id = cursor.lastrowid
                 logger.info(
-                    "Logged entry: %s %s %s @ %.2f | stop=%.2f target=%.2f | id=%d",
-                    side, qty, symbol, entry_price, stop, target, trade_id,
+                    "Logged entry: %s %s %s @ %.4f | stop=%.4f target=%.4f | id=%s order_id=%s trade_id=%s",
+                    side, qty, symbol, entry_price, stop, target, row_id, order_id, trade_id,
                 )
-                return trade_id
+                return row_id
         except sqlite3.Error as e:
             logger.error("Failed to log entry for %s: %s", symbol, e)
             raise
@@ -98,8 +132,8 @@ class TradeLogger:
         is_day_trade: bool = True,
         status: str = "closed",
     ) -> None:
-        """Update an existing trade with exit details."""
-        exit_time = datetime.utcnow().isoformat()
+        """Update an existing trade with exit details. ``trade_id`` is the row id."""
+        exit_time = _utcnow_iso()
         try:
             with self._connect() as conn:
                 conn.execute(
@@ -111,16 +145,41 @@ class TradeLogger:
                 )
                 conn.commit()
                 logger.info(
-                    "Logged exit: trade_id=%d exit_price=%.2f pnl=%.2f status=%s",
+                    "Logged exit: trade_id=%d exit_price=%.4f pnl=%.4f status=%s",
                     trade_id, exit_price, pnl, status,
                 )
         except sqlite3.Error as e:
             logger.error("Failed to log exit for trade %d: %s", trade_id, e)
             raise
 
+    def update_status(self, row_id: int, status: str) -> None:
+        """Set a trade row's status (e.g. ``cancelled``, ``rejected``)."""
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE trades SET status = ? WHERE id = ?",
+                    (status, row_id),
+                )
+                conn.commit()
+        except sqlite3.Error as e:
+            logger.error("Failed to update status for trade %d: %s", row_id, e)
+
+    def get_open_trade_by_order_id(self, order_id: str) -> Optional[Dict[str, Any]]:
+        """Look up an open trade by Alpaca order_id (P1-5)."""
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM trades WHERE order_id = ? AND status = 'open' LIMIT 1",
+                    (order_id,),
+                ).fetchone()
+                return dict(row) if row else None
+        except sqlite3.Error as e:
+            logger.error("Failed to look up trade by order_id=%s: %s", order_id, e)
+            return None
+
     def get_trades_today(self) -> List[Dict[str, Any]]:
         """Return all trades opened today (UTC)."""
-        today = datetime.utcnow().strftime("%Y-%m-%d")
+        today = _utcnow_date()
         try:
             with self._connect() as conn:
                 rows = conn.execute(
@@ -134,7 +193,7 @@ class TradeLogger:
 
     def get_daily_pnl(self) -> float:
         """Sum P&L of all closed trades today."""
-        today = datetime.utcnow().strftime("%Y-%m-%d")
+        today = _utcnow_date()
         try:
             with self._connect() as conn:
                 row = conn.execute(
@@ -150,7 +209,7 @@ class TradeLogger:
 
     def get_weekly_pnl(self) -> float:
         """Sum P&L for closed trades in the current UTC week (Monday start)."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
         try:
             with self._connect() as conn:
@@ -199,7 +258,7 @@ class TradeLogger:
 
     def get_trades_summary_today(self) -> Dict[str, Any]:
         """Return summary stats for today's closed trades."""
-        today = datetime.utcnow().strftime("%Y-%m-%d")
+        today = _utcnow_date()
         try:
             with self._connect() as conn:
                 rows = conn.execute(

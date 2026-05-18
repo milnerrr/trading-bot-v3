@@ -289,6 +289,10 @@ class RiskManager:
         if self._is_duplicate(signal_out, portfolio_state):
             return self._reject(signal_out, "Duplicate signal within cool-off window")
 
+        edge_reject = self._fee_edge_reject(signal_out)
+        if edge_reject is not None:
+            return self._reject(signal_out, edge_reject)
+
         entry = float(getattr(signal_out, "entry_price"))
         stop = float(getattr(signal_out, "stop_loss"))
         stop_distance = abs(entry - stop)
@@ -419,6 +423,28 @@ class RiskManager:
         if not isinstance(meta, dict):
             return default
         return meta.get(key, default)
+
+    def _fee_edge_reject(self, signal_out: Any) -> Optional[str]:
+        """Reject when expected gross edge does not clear round-trip fees × multiplier."""
+        meta = getattr(signal_out, "metadata", {}) or {}
+        if not isinstance(meta, dict):
+            return None
+        edge = meta.get("expected_edge_pct")
+        fee_rt = meta.get("estimated_round_trip_fee_pct")
+        if edge is None or fee_rt is None:
+            return None
+        try:
+            edge_f = float(edge)
+            fee_f = float(fee_rt)
+        except (TypeError, ValueError):
+            return None
+        mult = float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5))
+        if edge_f < fee_f * mult:
+            return (
+                f"Expected edge {edge_f:.4%} below minimum "
+                f"{fee_f * mult:.4%} (fees×{mult:g})"
+            )
+        return None
 
     def _spread_pct(self, signal_out: Any) -> Optional[float]:
         spread = self._signal_meta(signal_out, "bid_ask_spread_pct", None)

@@ -86,6 +86,7 @@ def _equities_market_for_spy_backtests(monkeypatch):
     monkeypatch.setattr(config, "USE_EQUITY_SESSION_CLOCK", True, raising=False)
     monkeypatch.setattr(config, "REGIME_DAILY_CLOSES_UTC", False, raising=False)
     monkeypatch.setattr(config, "CRYPTO_LONG_ONLY", False, raising=False)
+    monkeypatch.setattr(config.INTRADAY, "use_intraday_orchestrator", False, raising=False)
 
 
 # ---------- 1. mode selection ----------------------------------------------------

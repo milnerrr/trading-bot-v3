@@ -1,5 +1,7 @@
 # Trading Bot v3
 
+**Crypto intraday (BTC/USD):** see **[docs/INTRADAY_ARCHITECTURE.md](docs/INTRADAY_ARCHITECTURE.md)** for FastRegime, VWAP MR, EMA momentum, discrete backtest, and the `Signal → RiskManager → BrokerOrderExecutor → BrokerPositionManager` pipeline. Set `ASSET_MARKET=crypto` in `.env`.
+
 Production-oriented **US equities** bot: **Alpaca** execution, **Gaussian HMM** volatility regimes (`hmm_engine.py`), **`StrategyOrchestrator`** allocation signals (`core/regime_strategies.py`), **`RiskManager`** + **`CircuitBreaker`** (`risk_manager.py`), and a **websocket-driven** runtime in **`main.py`** (`TradingSystem`: 5-minute bars and quotes via **`data/market_data.py`** / **`MarketDataClient`** for **strategy** inputs; **HMM** features are **daily**, aligned with training — bar queue event loop, not an APScheduler-based live loop). Legacy FinBERT / sentiment / confluence code is **archived** under [`archive/legacy_pre_regime/`](archive/legacy_pre_regime/) and is not the live path.
 
 ## Stack

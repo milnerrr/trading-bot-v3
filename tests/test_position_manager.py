@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import config
-from position_manager import PositionManager
+from archive.legacy_executors.position_manager import PositionManager
 
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def pm(tmp_path):
     """Create a PositionManager with mocked dependencies."""
     from logger import TradeLogger
     from notifier import Notifier
-    from order_executor import OrderExecutor
+    from archive.legacy_executors.order_executor import OrderExecutor
 
     trade_logger = TradeLogger(db_path=str(tmp_path / "test.db"))
     notifier = MagicMock(spec=Notifier)

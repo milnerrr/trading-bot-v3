@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+
 from alpaca.data.historical import CryptoHistoricalDataClient, StockHistoricalDataClient
 from alpaca.data.requests import CryptoBarsRequest, StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
@@ -63,7 +64,8 @@ from core.regime_strategies import StrategyOrchestrator, allocation_delta_exceed
 from crypto_bars import get_crypto_bars
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import RegimeInfo, RegimeState, VolatilityHmmEngine
-from stock_bars import get_stock_bars_sip_safe
+from path_sanitize import sanitize_path_component
+from archive.equities.stock_bars import get_stock_bars_sip_safe
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +113,7 @@ class AllocationBacktester:
         slippage_pct: float = config.BACKTEST.slippage_pct,
         fee_per_share: float = 0.000003,
         commission_per_trade: float = 0.0,
+        commission_pct: Optional[float] = None,
         rebalance_threshold: float = config.STRATEGY.rebalance.rebalance_threshold,
         fill_delay_bars: int = 1,
         train_window: int = config.BACKTEST.train_window,
@@ -128,12 +131,36 @@ class AllocationBacktester:
         force_refresh_cache: Optional[bool] = None,
         signal_eval_interval_minutes: Optional[int] = None,
         validation_window_days: Optional[int] = None,
+        simulate_exits: bool = True,
+        intraday_strategy: Optional[str] = None,
+        fast_regime_only: bool = False,
     ) -> None:
         self.initial_capital = float(initial_capital)
         self.slippage_pct = float(slippage_pct)
         self.fee_per_share = float(fee_per_share)
         self.commission_per_trade = float(commission_per_trade)
+        # Crypto commission: default = config.EXECUTION.crypto_commission_pct
+        # for crypto runs; equities default to 0 (already covered by fee_per_share).
+        if commission_pct is not None:
+            self.commission_pct = float(commission_pct)
+        elif config.is_crypto_market():
+            self.commission_pct = float(getattr(config.EXECUTION, "crypto_commission_pct", 0.002))
+        else:
+            self.commission_pct = 0.0
         self.rebalance_threshold = float(rebalance_threshold)
+        self.simulate_exits = bool(simulate_exits)
+        if intraday_strategy is not None:
+            self.intraday_strategy = str(intraday_strategy).strip().lower()
+        elif (
+            config.is_crypto_market()
+            and getattr(config.INTRADAY, "use_intraday_orchestrator", False)
+        ):
+            self.intraday_strategy = str(
+                getattr(config.INTRADAY, "default_strategy_mode", "orchestrated")
+            ).strip().lower()
+        else:
+            self.intraday_strategy = ""
+        self.fast_regime_only = bool(fast_regime_only)
         self.fill_delay_bars = int(fill_delay_bars)
         self.train_window = int(train_window)
         self.test_window = int(test_window)
@@ -241,7 +268,8 @@ class AllocationBacktester:
 
     def _timestamped_output_dir(self, symbol: str) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        out = Path("backtest_logs") / f"{stamp}_{symbol.upper()}"
+        safe = sanitize_path_component(symbol.upper())
+        out = Path("backtest_logs") / f"{stamp}_{safe}"
         out.mkdir(parents=True, exist_ok=True)
         return out
 
@@ -373,9 +401,16 @@ class AllocationBacktester:
         agg.index = pd.DatetimeIndex(agg.index, tz="UTC")
         return agg.astype(float)
 
-    def _safe_state(self, regime_id: int, confidence: float, probs: np.ndarray) -> RegimeState:
+    def _safe_state(
+        self,
+        regime_id: int,
+        confidence: float,
+        probs: np.ndarray,
+        regime_name: Optional[str] = None,
+    ) -> RegimeState:
+        label = regime_name if regime_name else f"REGIME_{regime_id}"
         return RegimeState(
-            label=f"REGIME_{regime_id}",
+            label=str(label),
             state_id=int(regime_id),
             probability=float(confidence),
             state_probabilities=probs.copy(),
@@ -389,10 +424,22 @@ class AllocationBacktester:
         bars_until_now: pd.DataFrame,
         probs: np.ndarray,
         confidence: float,
-    ) -> Tuple[float, str]:
-        orchestrator = StrategyOrchestrator(list(regime_infos))
-        rs = self._safe_state(regime_id, confidence, probs)
-        sig = orchestrator.generate_signals(
+        regime_name: Optional[str] = None,
+        *,
+        orchestrator: Optional[StrategyOrchestrator] = None,
+    ) -> Tuple[float, str, Optional[float], Optional[float]]:
+        """Return (target_alloc, strategy_name, stop_price, take_profit_price).
+
+        The trailing stop / TP entries are taken from the strategy signal so
+        the backtester can simulate intra-bar exits (P1-8). They may be
+        ``None`` if the strategy didn't emit them.
+        """
+        if orchestrator is not None:
+            orch = orchestrator
+        else:
+            orch = StrategyOrchestrator(list(regime_infos))
+        rs = self._safe_state(regime_id, confidence, probs, regime_name=regime_name)
+        sig = orch.generate_signals(
             symbols=["SYMBOL"],
             bars={"SYMBOL": bars_until_now},
             regime_state=rs,
@@ -400,10 +447,20 @@ class AllocationBacktester:
             current_allocations_pct=None,
         )
         if not sig:
-            return 0.0, "FLAT"
+            return 0.0, "FLAT", None, None
         signal = sig[0]
         target = float(signal.position_size_pct) * float(signal.leverage)
-        return float(max(0.0, target)), signal.strategy_name
+        stop_px = getattr(signal, "stop_loss", None)
+        tp_px = getattr(signal, "take_profit", None)
+        try:
+            stop_f = float(stop_px) if stop_px not in (None, "", 0, 0.0) else None
+        except (TypeError, ValueError):
+            stop_f = None
+        try:
+            tp_f = float(tp_px) if tp_px not in (None, "", 0, 0.0) else None
+        except (TypeError, ValueError):
+            tp_f = None
+        return float(max(0.0, target)), signal.strategy_name, stop_f, tp_f
 
     def _exec_rebalance(
         self,
@@ -413,7 +470,14 @@ class AllocationBacktester:
         target_alloc: float,
         *,
         range_pct: float = 0.0,
+        forced_exec_price: Optional[float] = None,
     ) -> Tuple[float, float, Dict[str, Any]]:
+        """Move shares to ``target_alloc`` of (cash + shares*price).
+
+        ``forced_exec_price`` overrides the slippage-adjusted price (used by
+        intra-bar stop/TP fills which execute at the configured stop/TP level
+        plus a one-sided slippage).
+        """
         equity = cash + float(shares) * price
         raw_target = (equity * target_alloc / price) if price > 0 else 0.0
         if self.fractional_shares:
@@ -423,15 +487,26 @@ class AllocationBacktester:
         delta = target_shares - float(shares)
         traded = abs(delta) > 1e-9
         slip = float(self.slippage_pct) + float(config.BACKTEST.slippage_range_mult) * max(0.0, float(range_pct))
-        exec_price = price * (1.0 + slip) if delta > 0 else price * (1.0 - slip)
+        if forced_exec_price is not None:
+            exec_price = float(forced_exec_price)
+            # Stop / TP fills still pay one-sided slippage in the adverse direction.
+            adj = float(self.slippage_pct)
+            exec_price = exec_price * (1.0 - adj) if delta < 0 else exec_price * (1.0 + adj)
+        else:
+            exec_price = price * (1.0 + slip) if delta > 0 else price * (1.0 - slip)
         cash -= delta * exec_price
+        notional_traded = abs(delta) * exec_price
+        fees = 0.0
         if traded:
-            cash -= abs(delta) * self.fee_per_share + self.commission_per_trade
+            fees = abs(delta) * self.fee_per_share + self.commission_per_trade + notional_traded * float(self.commission_pct)
+            cash -= fees
         return cash, target_shares, {
             "delta_shares": float(delta),
             "exec_price": float(exec_price),
-            "fees": float(abs(delta) * self.fee_per_share + (self.commission_per_trade if traded else 0.0)),
+            "fees": float(fees),
             "target_shares": float(target_shares),
+            "notional_traded": float(notional_traded),
+            "commission_pct_applied": float(self.commission_pct),
         }
 
     def _run_walk_forward(
@@ -467,6 +542,8 @@ class AllocationBacktester:
         equity_rows: List[Dict[str, Any]] = []
         regimes: List[Dict[str, Any]] = []
         rng = np.random.default_rng(random_seed)
+        active_stop: Optional[float] = None
+        active_tp: Optional[float] = None
 
         window_start = 0
         min_oos = max(1, int(self.test_window) // 4)
@@ -503,13 +580,17 @@ class AllocationBacktester:
             else:
                 id_map = {}
 
+            orchestrator = StrategyOrchestrator(list(regime_infos))
+
             for i in range(is_end, oos_end):
                 ts = valid_idx[i]
                 row = bars.loc[ts]
                 open_px = float(row["open"])
+                high_px = float(row["high"])
+                low_px = float(row["low"])
                 close_px = float(row["close"])
 
-                rng_pct = float(abs(float(row["high"]) - float(row["low"])) / max(abs(open_px), 1e-9))
+                rng_pct = float(abs(high_px - low_px) / max(abs(open_px), 1e-9))
                 if pending_target is not None:
                     cash, shares, exec_meta = self._exec_rebalance(
                         cash, shares, open_px, pending_target, range_pct=rng_pct
@@ -524,12 +605,52 @@ class AllocationBacktester:
                             "regime_id": pending_meta.get("regime_id", -1),
                             "regime_name": pending_meta.get("regime_name", "UNKNOWN"),
                             "strategy_name": pending_meta.get("strategy_name", "UNKNOWN"),
+                            "exit_reason": pending_meta.get("exit_reason", "rebalance"),
                             **exec_meta,
                         }
                     )
                     current_alloc = pending_target
                     pending_target = None
                     pending_meta = {}
+
+                # P1-8: intra-bar stop or take-profit fill on the same bar.
+                # When the bar's [low, high] range crosses the active stop or TP,
+                # liquidate immediately at that level (with one-sided slippage)
+                # and clear the active levels for the rest of the bar.
+                if self.simulate_exits and shares > 0 and (active_stop is not None or active_tp is not None):
+                    exit_price: Optional[float] = None
+                    exit_reason: Optional[str] = None
+                    if active_stop is not None and low_px <= float(active_stop):
+                        exit_price = float(active_stop)
+                        exit_reason = "stop"
+                    elif active_tp is not None and high_px >= float(active_tp):
+                        exit_price = float(active_tp)
+                        exit_reason = "take_profit"
+                    if exit_price is not None:
+                        cash, shares, exec_meta = self._exec_rebalance(
+                            cash, shares, exit_price, 0.0, range_pct=rng_pct, forced_exec_price=exit_price
+                        )
+                        trades.append(
+                            {
+                                "timestamp": ts,
+                                "symbol": symbol,
+                                "target_allocation": 0.0,
+                                "prev_allocation": current_alloc,
+                                "confidence": 0.0,
+                                "regime_id": -1,
+                                "regime_name": "EXIT",
+                                "strategy_name": "EXIT",
+                                "exit_reason": exit_reason,
+                                **exec_meta,
+                            }
+                        )
+                        current_alloc = 0.0
+                        active_stop = None
+                        active_tp = None
+                        if exit_reason == "stop":
+                            orchestrator.record_stop_out(
+                                symbol, bar_time=pd.Timestamp(ts).to_pydatetime()
+                            )
 
                 equity = cash + shares * close_px
                 current_alloc_now = (shares * close_px / equity) if equity != 0 else 0.0
@@ -547,7 +668,15 @@ class AllocationBacktester:
                         regime_id = int(rng.choice(others))
                 confidence = float(probs[regime_id]) if regime_id < len(probs) else float(np.max(probs))
                 regime_name = next((r.regime_name for r in regime_infos if r.regime_id == regime_id), f"REGIME_{regime_id}")
-                target_alloc, strategy_name = self._allocation_for_regime(regime_id, regime_infos, bars.loc[:ts], probs, confidence)
+                target_alloc, strategy_name, stop_px, tp_px = self._allocation_for_regime(
+                    regime_id,
+                    regime_infos,
+                    bars.loc[:ts],
+                    probs,
+                    confidence,
+                    regime_name=regime_name,
+                    orchestrator=orchestrator,
+                )
 
                 if allocation_delta_exceeds_rebalance(current_alloc_now, target_alloc, self.rebalance_threshold):
                     pending_target = float(target_alloc)
@@ -556,7 +685,15 @@ class AllocationBacktester:
                         "regime_id": regime_id,
                         "regime_name": regime_name,
                         "strategy_name": strategy_name,
+                        "exit_reason": "rebalance",
                     }
+                    # Refresh active stop/TP whenever a fresh signal is captured.
+                    if target_alloc > 0:
+                        active_stop = stop_px
+                        active_tp = tp_px
+                    else:
+                        active_stop = None
+                        active_tp = None
 
                 equity_rows.append(
                     {
@@ -635,12 +772,10 @@ class AllocationBacktester:
             if all_nan_cols and len(all_nan_cols) < len(full_features_raw.columns):
                 reduced_features_raw = full_features_raw.drop(columns=all_nan_cols)
                 full_features, full_logret = dropna_features_and_return(reduced_features_raw, full_logret_raw)
-        if full_features.empty:
-            raise ValueError("Daily feature pipeline produced no valid rows.")
         valid_idx = full_features.index
-        if len(valid_idx) < self.train_window + self.test_window:
-            warmup_needed = int(self.train_window + self.test_window)
-            available = int(len(valid_idx))
+        warmup_needed = int(self.train_window + self.test_window)
+        available = int(len(valid_idx))
+        if full_features.empty or available < warmup_needed:
             daily_span_first = daily_bars.index[0] if len(daily_bars.index) else None
             daily_span_last = daily_bars.index[-1] if len(daily_bars.index) else None
             replay_repr = (
@@ -678,6 +813,8 @@ class AllocationBacktester:
         equity_rows: List[Dict[str, Any]] = []
         regimes: List[Dict[str, Any]] = []
         rng = np.random.default_rng(random_seed)
+        active_stop: Optional[float] = None
+        active_tp: Optional[float] = None
 
         ind_cfg = config.STRATEGY.indicators
         min_intraday_rows = int(ind_cfg.min_ohlcv_bars)
@@ -776,8 +913,10 @@ class AllocationBacktester:
             for i in range(len(window_idx)):
                 ts = window_idx[i]
                 open_px = float(window_open[i])
+                high_px = float(window_high[i])
+                low_px = float(window_low[i])
                 close_px = float(window_close[i])
-                rng_pct = float(abs(float(window_high[i]) - float(window_low[i])) / max(abs(open_px), 1e-9))
+                rng_pct = float(abs(high_px - low_px) / max(abs(open_px), 1e-9))
 
                 if pending_target is not None:
                     cash, shares, exec_meta = self._exec_rebalance(
@@ -793,12 +932,49 @@ class AllocationBacktester:
                             "regime_id": pending_meta.get("regime_id", -1),
                             "regime_name": pending_meta.get("regime_name", "UNKNOWN"),
                             "strategy_name": pending_meta.get("strategy_name", "UNKNOWN"),
+                            "exit_reason": pending_meta.get("exit_reason", "rebalance"),
                             **exec_meta,
                         }
                     )
                     current_alloc = pending_target
                     pending_target = None
                     pending_meta = {}
+
+                # P1-8: intra-bar stop/TP fill.
+                if self.simulate_exits and shares > 0 and (active_stop is not None or active_tp is not None):
+                    exit_price = None
+                    exit_reason = None
+                    if active_stop is not None and low_px <= float(active_stop):
+                        exit_price = float(active_stop)
+                        exit_reason = "stop"
+                    elif active_tp is not None and high_px >= float(active_tp):
+                        exit_price = float(active_tp)
+                        exit_reason = "take_profit"
+                    if exit_price is not None:
+                        cash, shares, exec_meta = self._exec_rebalance(
+                            cash, shares, exit_price, 0.0, range_pct=rng_pct, forced_exec_price=exit_price
+                        )
+                        trades.append(
+                            {
+                                "timestamp": ts,
+                                "symbol": symbol,
+                                "target_allocation": 0.0,
+                                "prev_allocation": current_alloc,
+                                "confidence": 0.0,
+                                "regime_id": -1,
+                                "regime_name": "EXIT",
+                                "strategy_name": "EXIT",
+                                "exit_reason": exit_reason,
+                                **exec_meta,
+                            }
+                        )
+                        current_alloc = 0.0
+                        active_stop = None
+                        active_tp = None
+                        if exit_reason == "stop":
+                            orchestrator.record_stop_out(
+                                symbol, bar_time=pd.Timestamp(ts).to_pydatetime()
+                            )
 
                 equity = cash + shares * close_px
                 current_alloc_now = (shares * close_px / equity) if equity != 0 else 0.0
@@ -886,7 +1062,7 @@ class AllocationBacktester:
                     continue
                 bar_history = intraday_bars.iloc[:bar_history_len]
 
-                rs = self._safe_state(regime_id, confidence, probs)
+                rs = self._safe_state(regime_id, confidence, probs, regime_name=regime_name)
                 signals = orchestrator.generate_signals(
                     symbols=[symbol],
                     bars={symbol: bar_history},
@@ -894,10 +1070,22 @@ class AllocationBacktester:
                     is_flickering=False,
                     current_allocations_pct=None,
                 )
+                signal_stop: Optional[float] = None
+                signal_tp: Optional[float] = None
                 if signals:
                     sig = signals[0]
                     target_alloc = float(max(0.0, float(sig.position_size_pct) * float(sig.leverage)))
                     strategy_name = sig.strategy_name
+                    raw_stop = getattr(sig, "stop_loss", None)
+                    raw_tp = getattr(sig, "take_profit", None)
+                    try:
+                        signal_stop = float(raw_stop) if raw_stop not in (None, "", 0, 0.0) else None
+                    except (TypeError, ValueError):
+                        signal_stop = None
+                    try:
+                        signal_tp = float(raw_tp) if raw_tp not in (None, "", 0, 0.0) else None
+                    except (TypeError, ValueError):
+                        signal_tp = None
                 else:
                     target_alloc = 0.0
                     strategy_name = "FLAT"
@@ -909,7 +1097,14 @@ class AllocationBacktester:
                         "regime_id": regime_id,
                         "regime_name": regime_name,
                         "strategy_name": strategy_name,
+                        "exit_reason": "rebalance",
                     }
+                    if target_alloc > 0:
+                        active_stop = signal_stop
+                        active_tp = signal_tp
+                    else:
+                        active_stop = None
+                        active_tp = None
 
                 equity_rows.append(
                     {
@@ -1066,15 +1261,38 @@ class AllocationBacktester:
             effective_replay_start = replay_start_ts
             if provided_intraday_bars is not None and not intraday_bars.empty:
                 effective_replay_start = pd.Timestamp(intraday_bars.index[0])
-            eq_df, trades_df, regime_df = self._run_walk_forward_intraday(
-                symbol=symbol,
-                intraday_bars=intraday_bars,
-                daily_bars=daily_bars,
-                shuffle_regimes=shuffle_regimes,
-                random_seed=random_seed,
-                misclassification_noise_pct=misclassification_noise_pct,
-                replay_start=effective_replay_start,
-            )
+            if self.intraday_strategy:
+                from backtest.intraday_discrete_runner import run_intraday_discrete_walk_forward
+
+                eq_df, trades_df, regime_df, discrete_meta = run_intraday_discrete_walk_forward(
+                    symbol=symbol,
+                    intraday_bars=intraday_bars,
+                    daily_bars=daily_bars,
+                    train_window=self.train_window,
+                    test_window=self.test_window,
+                    step_size=self.step_size,
+                    initial_capital=self.initial_capital,
+                    commission_pct=self.commission_pct,
+                    slippage_pct=self.slippage_pct,
+                    fill_delay_bars=self.fill_delay_bars,
+                    strategy_mode=self.intraday_strategy,
+                    fast_regime_only=self.fast_regime_only,
+                    signal_eval_interval_minutes=self.signal_eval_interval_minutes,
+                    intraday_bar_minutes=self.intraday_bar_minutes,
+                    replay_start=effective_replay_start,
+                    random_seed=random_seed,
+                )
+                self._last_discrete_meta = discrete_meta
+            else:
+                eq_df, trades_df, regime_df = self._run_walk_forward_intraday(
+                    symbol=symbol,
+                    intraday_bars=intraday_bars,
+                    daily_bars=daily_bars,
+                    shuffle_regimes=shuffle_regimes,
+                    random_seed=random_seed,
+                    misclassification_noise_pct=misclassification_noise_pct,
+                    replay_start=effective_replay_start,
+                )
             bars = daily_bars  # used downstream only as a reference
         else:
             bars = (
@@ -1176,6 +1394,9 @@ class AllocationBacktester:
                 }
                 if is_intraday else None
             ),
+            "intraday_strategy": self.intraday_strategy or None,
+            "fast_regime_only": bool(self.fast_regime_only),
+            "discrete_engine": getattr(self, "_last_discrete_meta", None),
             "cache": {
                 "enabled": bool(self.cache_enabled),
                 "dir": str(self.cache_dir),
@@ -1186,6 +1407,9 @@ class AllocationBacktester:
             "fractional_shares": bool(self.fractional_shares),
             "initial_capital": float(self.initial_capital),
             "rebalance_threshold": float(self.rebalance_threshold),
+            "simulate_exits": bool(self.simulate_exits),
+            "commission_pct": float(self.commission_pct),
+            "fee_per_share": float(self.fee_per_share),
             "train_window_daily_bars": int(self.train_window),
             "test_window_daily_bars": int(self.test_window),
             "step_size_daily_bars": int(self.step_size),

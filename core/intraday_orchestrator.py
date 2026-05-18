@@ -1,0 +1,132 @@
+"""Intraday strategy orchestration — FastRegime + optional HMM overlay."""
+
+from __future__ import annotations
+
+import logging
+from typing import Dict, List, Mapping, Optional, Sequence
+
+import pandas as pd
+
+from config import INTRADAY as INTRADAY_CFG
+from core.fast_regime import FastRegimeClassifier, FastRegimeName
+from core.intraday_strategies.context import (
+    CooldownState,
+    FeeAssumptions,
+    OpenPositionState,
+    StrategyContext,
+)
+from core.intraday_strategies.ema_momentum import EMAMomentumStrategy
+from core.intraday_strategies.indicators import resample_ohlcv
+from core.intraday_strategies.vwap_mr import VWAPMeanReversionStrategy
+from core.regime_strategies import Signal
+from hmm_engine import RegimeState
+
+logger = logging.getLogger(__name__)
+
+STRATEGY_IDS = ("orchestrated", "vwap_mr", "ema_momentum", "all")
+
+
+class IntradayOrchestrator:
+    def __init__(
+        self,
+        *,
+        fast_regime: Optional[FastRegimeClassifier] = None,
+        use_hmm_overlay: bool = True,
+        strategy_filter: str = "orchestrated",
+    ) -> None:
+        self.fast = fast_regime or FastRegimeClassifier()
+        self.use_hmm_overlay = bool(use_hmm_overlay)
+        self.strategy_filter = str(strategy_filter).lower()
+        self._vwap = VWAPMeanReversionStrategy()
+        self._ema = EMAMomentumStrategy()
+        self._cooldowns: Dict[str, CooldownState] = {}
+
+    def _eligible_ids(self, active_regime: str) -> List[str]:
+        if self.strategy_filter not in ("orchestrated", "all"):
+            return [self.strategy_filter]
+        if active_regime == FastRegimeName.BULL_TREND.value:
+            return ["ema_momentum"]
+        if active_regime == FastRegimeName.BEAR_TREND.value:
+            return ["vwap_mr", "ema_momentum"]
+        if active_regime == FastRegimeName.RANGE_CRAB.value:
+            return ["vwap_mr"]
+        if self.strategy_filter == "all":
+            return ["vwap_mr", "ema_momentum"]
+        return []
+
+    def _apply_hmm_overlay(self, sig: Signal, regime_state: Optional[RegimeState]) -> Signal:
+        if not self.use_hmm_overlay or regime_state is None:
+            return sig
+        label = (regime_state.label or "").upper()
+        defensive = {"CRASH", "STRONG_BEAR", "BEAR"}
+        if label in defensive:
+            sig.position_size_pct *= float(INTRADAY_CFG.hmm_defensive_size_mult)
+            sig.reasoning = f"{sig.reasoning} | HMM defensive haircut"
+        conf = float(getattr(regime_state, "probability", 1.0))
+        if conf < float(INTRADAY_CFG.hmm_min_confidence):
+            sig.position_size_pct *= 0.5
+            sig.reasoning = f"{sig.reasoning} | HMM low confidence"
+        return sig
+
+    def generate_signals(
+        self,
+        symbol: str,
+        bars_1m: pd.DataFrame,
+        *,
+        regime_state: Optional[RegimeState] = None,
+        bars_5m: Optional[pd.DataFrame] = None,
+        bars_1h: Optional[pd.DataFrame] = None,
+        fee_assumptions: Optional[FeeAssumptions] = None,
+        open_position: Optional[OpenPositionState] = None,
+        bar_index: int = 0,
+        bar_timestamp: Optional[object] = None,
+        portfolio_equity: float = 100_000.0,
+    ) -> List[Signal]:
+        if bars_1m is None or len(bars_1m) < 30:
+            return []
+        b5 = bars_5m if bars_5m is not None and len(bars_5m) else resample_ohlcv(bars_1m, "5min")
+        if len(b5) < 30:
+            return []
+        b1h = bars_1h
+        if b1h is None or len(b1h) == 0:
+            b1h = resample_ohlcv(bars_1m, "1h")
+
+        state = self.fast.update(b5)
+        active = state.active.value
+        if active == FastRegimeName.VOLATILE_TRANSITION.value:
+            return []
+
+        ctx = StrategyContext(
+            symbol=symbol,
+            bars_1m=bars_1m,
+            bars_5m=b5,
+            bars_1h=b1h if len(b1h) else None,
+            fast_regime=active,
+            fast_regime_raw=state.raw.value,
+            hmm_state=regime_state,
+            portfolio_equity=portfolio_equity,
+            fee_assumptions=fee_assumptions or FeeAssumptions(),
+            open_position=open_position,
+            cooldown=self._cooldowns.get(symbol),
+            bar_index=bar_index,
+            bar_timestamp=bar_timestamp,
+        )
+
+        out: List[Signal] = []
+        for sid in self._eligible_ids(active):
+            sig: Optional[Signal] = None
+            if sid == "vwap_mr":
+                sig = self._vwap.evaluate(ctx)
+            elif sid == "ema_momentum":
+                sig = self._ema.evaluate(ctx)
+            if sig is not None:
+                sig = self._apply_hmm_overlay(sig, regime_state)
+                out.append(sig)
+        return out
+
+    def record_stop_out(self, symbol: str, *, bars: int = 12) -> None:
+        self._cooldowns[symbol] = CooldownState(
+            strategy_id="",
+            symbol=symbol,
+            bars_remaining=bars,
+        )

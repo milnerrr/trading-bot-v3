@@ -18,6 +18,13 @@ from risk_manager import CircuitBreaker, PortfolioState, PositionState
 logger = logging.getLogger(__name__)
 
 
+class _NullExecutorRegistry:
+    """Stand-in when no executor is supplied so cancel/reject hooks are safe."""
+
+    def mark_order_event(self, _order_id: str, _event: str) -> Optional[str]:
+        return None
+
+
 @dataclass
 class TrackedPosition:
     symbol: str
@@ -47,12 +54,17 @@ class BrokerPositionManager:
         circuit_breaker: Optional[CircuitBreaker] = None,
         notifier: Optional[Notifier] = None,
         trade_logger: Optional[TradeLogger] = None,
+        order_executor: Optional[Any] = None,
+        monitoring_logger: Optional[Any] = None,
     ) -> None:
         self.alpaca = alpaca_client or AlpacaClient()
         self.client = self.alpaca.client
         self.circuit_breaker = circuit_breaker or CircuitBreaker()
         self.notifier = notifier
         self.trade_logger = trade_logger
+        # Optional collaborators for P1-6 cancel/reject observability.
+        self.order_executor = order_executor or _NullExecutorRegistry()
+        self.monitoring_logger = monitoring_logger
         self.positions: Dict[str, TrackedPosition] = {}
         self._ws_thread: Optional[threading.Thread] = None
         self._stream: Optional[TradingStream] = None
@@ -121,8 +133,62 @@ class BrokerPositionManager:
 
         if event in {"fill", "partial_fill"}:
             self._handle_fill(data)
-        elif event in {"canceled", "rejected"}:
-            logger.info("trade_update event=%s symbol=%s", event, symbol)
+        elif event in {"canceled", "cancelled", "rejected", "expired"}:
+            self._handle_terminal_non_fill(data, event)
+
+    def _handle_terminal_non_fill(self, data: Any, event: str) -> None:
+        """P1-6: surface cancels/rejects/expirations instead of swallowing them.
+
+        Updates the executor's trade_registry, writes a monitoring alert, and
+        notifies Discord on rejections (which usually signal account state
+        problems we want a human to see quickly). Cancels are alert-only.
+        """
+        order = getattr(data, "order", None)
+        symbol = str(getattr(order, "symbol", "") or "")
+        order_id = str(getattr(order, "id", "") or "")
+        reason = str(getattr(data, "reason", None) or getattr(order, "reject_reason", None) or "")
+        tid: Optional[str] = None
+        try:
+            tid = self.order_executor.mark_order_event(order_id, event)
+        except Exception as exc:
+            logger.warning("mark_order_event failed order_id=%s err=%s", order_id, exc)
+        logger.warning(
+            "trade_update event=%s symbol=%s order_id=%s trade_id=%s reason=%s",
+            event, symbol, order_id, tid, reason or "n/a",
+        )
+        if self.monitoring_logger is not None:
+            try:
+                from monitoring.logger import MonitoringContext  # local import — optional dep
+                ctx = MonitoringContext(regime="unknown", probability=0.0, equity=0.0, positions=0, daily_pnl=0.0)
+                self.monitoring_logger.log_alert(
+                    f"order_{event}",
+                    ctx,
+                    event_payload={
+                        "symbol": symbol,
+                        "order_id": order_id,
+                        "trade_id": tid,
+                        "reason": reason,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("monitoring_logger.log_alert failed err=%s", exc)
+        # Mirror to the trade journal so audits show the order didn't go through.
+        if self.trade_logger is not None:
+            try:
+                row = self.trade_logger.get_open_trade_by_order_id(order_id)
+                if row:
+                    self.trade_logger.update_status(int(row["id"]), event)
+            except Exception as exc:
+                logger.warning("trade_logger.update_status failed err=%s", exc)
+        # Notify on rejections — these are usually actionable for the operator.
+        if event == "rejected" and self.notifier is not None:
+            try:
+                self.notifier.notify_kill_switch(
+                    f"Order rejected symbol={symbol} reason={reason or 'unspecified'}",
+                    daily_pnl=0.0,
+                )
+            except Exception as exc:
+                logger.warning("notify_kill_switch (rejection) failed err=%s", exc)
 
     def _notify_closed(self, symbol: str, exit_price: float, realized_pnl: float, reason: str = "fill") -> None:
         if self.notifier is not None:

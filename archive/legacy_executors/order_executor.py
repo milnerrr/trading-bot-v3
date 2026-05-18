@@ -1,8 +1,22 @@
-"""Alpaca order placement — long-only market entries with DAY OCO exits after fill."""
+"""DEPRECATED: legacy long-only OCO executor; superseded by :mod:`broker.order_executor`.
+
+This module is no longer used by the live runtime (`main.py` imports
+``broker.order_executor.BrokerOrderExecutor`` instead). It is kept only to
+support legacy tests (`tests/test_order_executor.py`,
+`tests/test_position_manager.py`). Do not import it from new code. A
+``DeprecationWarning`` is emitted at import time so accidental usage surfaces.
+"""
 
 import logging
 import time
+import warnings
 from typing import Any, Dict, Optional, Tuple
+
+warnings.warn(
+    "order_executor.OrderExecutor is deprecated; use broker.order_executor.BrokerOrderExecutor",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderClass, OrderSide, OrderStatus, OrderType, TimeInForce

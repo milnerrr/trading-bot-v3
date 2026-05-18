@@ -1,13 +1,26 @@
-"""State tracking, EOD close, kill switch layers."""
+"""DEPRECATED: legacy in-memory PositionManager; superseded by :mod:`broker.position_manager`.
+
+Live runtime uses ``broker.position_manager.BrokerPositionManager``. This
+module is retained only to keep legacy tests (`tests/test_position_manager.py`)
+green. New code should not import it. A ``DeprecationWarning`` is emitted at
+import time.
+"""
 
 import logging
-from datetime import datetime, timedelta
+import warnings
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 import config
 from logger import TradeLogger
 from notifier import Notifier
-from order_executor import OrderExecutor
+from archive.legacy_executors.order_executor import OrderExecutor
+
+warnings.warn(
+    "position_manager.PositionManager is deprecated; use broker.position_manager.BrokerPositionManager",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +188,7 @@ class PositionManager:
 
     def _is_in_cooldown(self) -> bool:
         """True if currently in a consecutive-loss cooldown period."""
-        if self._cooldown_until and datetime.utcnow() < self._cooldown_until:
+        if self._cooldown_until and datetime.now(timezone.utc) < self._cooldown_until:
             logger.info("In cooldown until %s", self._cooldown_until.isoformat())
             return True
         return False
@@ -212,7 +225,7 @@ class PositionManager:
         # Consecutive losses -> 30min cooldown
         if self._check_consecutive_losses():
             if not self._is_in_cooldown():
-                self._cooldown_until = datetime.utcnow() + timedelta(
+                self._cooldown_until = datetime.now(timezone.utc) + timedelta(
                     minutes=int(config.RISK.consecutive_loss_cooldown_minutes)
                 )
                 day_pnl = self.get_day_pnl()

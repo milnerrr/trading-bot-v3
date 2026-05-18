@@ -11,12 +11,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Type
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Type
 
 import pandas as pd
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
 
+from config import EXECUTION as EXECUTION_CFG
 from config import HMM as HMM_CFG
 from config import STRATEGY as STRATEGY_CFG
 from hmm_engine import REGIME_LABELS_BY_COUNT, RegimeInfo, RegimeState
@@ -83,6 +84,72 @@ def detect_shock(bars: pd.DataFrame, cfg: Any) -> Dict[str, Any]:
     return out
 
 
+def passes_dip_gate(
+    df: pd.DataFrame,
+    regime_name: str,
+    cfg: Any,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Return (allowed, info). When entry_mode.mode != 'dip', always allowed.
+
+    Dip rule: price must be at least dip_atr_mult * ATR below the rolling
+    dip_lookback_bars high AND (if dip_require_daily_trend) above daily EMA50.
+    """
+    em = getattr(cfg, "entry_mode", None)
+    info: Dict[str, Any] = {"mode": getattr(em, "mode", "breakout")}
+    if em is None or str(em.mode).lower() != "dip":
+        return True, info
+
+    allowed = {x.upper() for x in em.dip_allowed_regimes}
+    if (regime_name or "").upper() not in allowed:
+        info["reason"] = "regime_not_in_dip_allowlist"
+        return False, info
+
+    c = _col(df, "close")
+    h = _col(df, "high")
+    low = _col(df, "low")
+    ind = cfg.indicators
+    if len(c) < max(ind.atr_window + 1, em.dip_lookback_bars):
+        info["reason"] = "insufficient_bars"
+        return False, info
+
+    atr = _atr(h, low, c, ind.atr_window).iloc[-1]
+    if not (atr > 0):
+        info["reason"] = "atr_unavailable"
+        return False, info
+
+    px = float(c.iloc[-1])
+    rolling_high = float(h.iloc[-int(em.dip_lookback_bars) :].max())
+    pullback = rolling_high - px
+    required = float(em.dip_atr_mult) * float(atr)
+    info.update(
+        {
+            "px": px,
+            "rolling_high": rolling_high,
+            "pullback": pullback,
+            "required_pullback": required,
+            "atr": float(atr),
+        }
+    )
+
+    if pullback < required:
+        info["reason"] = "insufficient_pullback"
+        return False, info
+
+    if em.dip_require_daily_trend:
+        try:
+            daily_close = c.resample("1D").last().dropna()
+        except Exception:
+            daily_close = c
+        if len(daily_close) >= 50:
+            ema50 = _ema(daily_close, 50).iloc[-1]
+            info["daily_ema50"] = float(ema50)
+            if px <= float(ema50):
+                info["reason"] = "below_daily_ema50"
+                return False, info
+
+    return True, info
+
+
 class Direction(str, Enum):
     LONG = "LONG"
     SHORT = "SHORT"
@@ -138,6 +205,99 @@ def allocation_delta_exceeds_rebalance(
     return abs(float(target_pct) - float(current_pct)) > thr
 
 
+def apply_regime_allocation_cap(
+    target_pct: float,
+    regime_label: Optional[str],
+    cap_cfg: Optional[Any] = None,
+) -> Tuple[float, Optional[float]]:
+    """Clamp a target allocation to the per-regime cap; never raise it.
+
+    Returns ``(capped_pct, cap_applied_or_None)``. ``cap_applied_or_None`` is the cap
+    value when the cap actively reduced ``target_pct`` (so callers can log/test),
+    else ``None``. A non-positive ``target_pct`` is preserved (explicit exit / FLAT).
+    """
+    try:
+        t = float(target_pct)
+    except (TypeError, ValueError):
+        return 0.0, None
+    if t <= 0.0:
+        return t, None
+    cfg = cap_cfg if cap_cfg is not None else getattr(STRATEGY_CFG, "regime_allocation_cap", None)
+    if cfg is None:
+        return t, None
+    cap = cfg.cap_for_label(regime_label)
+    if cap is None:
+        return t, None
+    cap_f = float(cap)
+    if t > cap_f:
+        return cap_f, cap_f
+    return t, None
+
+
+def compute_take_profit(
+    entry_px: float,
+    stop_px: float,
+    atr: float,
+    bucket: str,
+    direction: "Direction",
+    *,
+    execution_cfg: Optional[Any] = None,
+) -> Optional[float]:
+    """Compute a take-profit price for a new signal.
+
+    Modes (from ``EXECUTION.take_profit_mode``):
+      - ``off``: returns ``None`` (no TP attached — legacy behaviour).
+      - ``atr``: entry ± (bucket-specific ATR multiplier) × ATR.
+      - ``rr``: entry ± reward-to-risk multiple × |entry − stop|.
+
+    For LONG: TP > entry. For SHORT: TP < entry. Returns ``None`` if the
+    computation produces a non-positive or non-finite TP (e.g. zero ATR before
+    warmup, or stop on the wrong side of entry).
+    """
+    if execution_cfg is not None:
+        cfg = execution_cfg
+    else:
+        # Resolve via the live config module so importlib.reload(config) in
+        # tests/CLI flips are reflected without stale module captures.
+        import config as _live_config
+        cfg = getattr(_live_config, "EXECUTION", EXECUTION_CFG)
+    mode = str(getattr(cfg, "take_profit_mode", "atr") or "atr").lower()
+    if mode == "off":
+        return None
+    is_long = (direction == Direction.LONG) if isinstance(direction, Direction) else (str(direction).upper() == "LONG")
+
+    if mode == "rr":
+        rr = float(getattr(cfg, "take_profit_rr_multiple", 2.0))
+        risk = abs(float(entry_px) - float(stop_px))
+        if risk <= 0.0:
+            return None
+        tp = float(entry_px) + rr * risk if is_long else float(entry_px) - rr * risk
+    else:  # default: atr
+        bucket_key = (bucket or "mid_vol").lower()
+        if bucket_key == "low_vol":
+            mult = float(getattr(cfg, "tp_atr_mult_low_vol_bucket", 3.0))
+        elif bucket_key == "high_vol":
+            mult = float(getattr(cfg, "tp_atr_mult_high_vol_bucket", 2.0))
+        else:
+            mult = float(getattr(cfg, "tp_atr_mult_mid_vol_bucket", 2.5))
+        try:
+            atr_f = float(atr)
+        except (TypeError, ValueError):
+            return None
+        if not (atr_f > 0.0):
+            return None
+        tp = float(entry_px) + mult * atr_f if is_long else float(entry_px) - mult * atr_f
+
+    if not (tp > 0.0):
+        return None
+    # Sanity: TP must be on the profitable side of entry.
+    if is_long and tp <= float(entry_px):
+        return None
+    if (not is_long) and tp >= float(entry_px):
+        return None
+    return float(tp)
+
+
 class BaseStrategy(ABC):
     """Volatility bucket strategy — uses bars + regime state only (labels ignored for sizing)."""
 
@@ -181,6 +341,9 @@ class LowVolBullStrategy(BaseStrategy):
         bs = self.cfg.bucket_stops
         if not _require_ohlcv(bars, ind.min_ohlcv_bars):
             return None
+        allowed, dip_info = passes_dip_gate(bars, regime_name, self.cfg)
+        if not allowed:
+            return None
         h, low, c = _col(bars, "high"), _col(bars, "low"), _col(bars, "close")
         atr = _atr(h, low, c, ind.atr_window).iloc[-1]
         ema_line = _ema(c, ind.ema_window).iloc[-1]
@@ -200,12 +363,25 @@ class LowVolBullStrategy(BaseStrategy):
             lev = lev_req
         else:
             lev = 1.0
+        tp = compute_take_profit(px, stop, float(atr), "low_vol", Direction.LONG)
         reason = (
             f"{self.name}: low-vol bucket — alloc={alloc_pct:.0%}, lev={lev}x; "
             f"stop=max(px-{bs.low_vol_stop_price_atr_mult:g}ATR, EMA-{bs.low_vol_stop_ema_atr_mult:g}ATR)={stop:.4f}"
+            + (f"; tp={tp:.4f}" if tp is not None else "; tp=off")
         )
         return self._pack_signal(
-            symbol, bars, regime_state, regime_name, conf, alloc_pct, lev, stop, px, reason
+            symbol,
+            bars,
+            regime_state,
+            regime_name,
+            conf,
+            alloc_pct,
+            lev,
+            stop,
+            tp,
+            px,
+            reason,
+            dip_info,
         )
 
     def _pack_signal(
@@ -218,8 +394,10 @@ class LowVolBullStrategy(BaseStrategy):
         alloc: float,
         lev: float,
         stop: float,
+        take_profit: Optional[float],
         px: float,
         reasoning: str,
+        dip_info: Dict[str, Any],
     ) -> Signal:
         ts = bars.index[-1]
         if hasattr(ts, "to_pydatetime"):
@@ -234,7 +412,7 @@ class LowVolBullStrategy(BaseStrategy):
             confidence=conf,
             entry_price=px,
             stop_loss=stop,
-            take_profit=None,
+            take_profit=take_profit,
             position_size_pct=alloc,
             leverage=lev,
             regime_id=int(regime_state.state_id),
@@ -243,7 +421,7 @@ class LowVolBullStrategy(BaseStrategy):
             timestamp=ts_dt if isinstance(ts_dt, datetime) else datetime.now(timezone.utc),
             reasoning=reasoning,
             strategy_name=self.name,
-            metadata={"bucket": "low_vol"},
+            metadata={"bucket": "low_vol", "entry_mode": self.cfg.entry_mode.mode, **dip_info},
         )
 
 
@@ -265,6 +443,9 @@ class MidVolCautiousStrategy(BaseStrategy):
         alloc = self.cfg.allocation
         if not _require_ohlcv(bars, ind.min_ohlcv_bars):
             return None
+        allowed, dip_info = passes_dip_gate(bars, regime_name, self.cfg)
+        if not allowed:
+            return None
         h, low, c = _col(bars, "high"), _col(bars, "low"), _col(bars, "close")
         atr = _atr(h, low, c, ind.atr_window).iloc[-1]
         ema_line = float(_ema(c, ind.ema_window).iloc[-1])
@@ -279,9 +460,11 @@ class MidVolCautiousStrategy(BaseStrategy):
         lev = 1.0
         stop = float(ema_line - float(bs.mid_vol_stop_ema_atr_mult) * atr)
         conf = self._base_confidence(regime_state)
+        tp = compute_take_profit(px, stop, float(atr), "mid_vol", Direction.LONG)
         reason = (
             f"{self.name}: mid-vol — {reason_extra}; alloc={alloc_pct:.0%}; "
             f"stop=EMA{ind.ema_window}-{bs.mid_vol_stop_ema_atr_mult:g}ATR={stop:.4f}"
+            + (f"; tp={tp:.4f}" if tp is not None else "; tp=off")
         )
         ts = bars.index[-1]
         ts_dt = ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else datetime.now(timezone.utc)
@@ -293,7 +476,7 @@ class MidVolCautiousStrategy(BaseStrategy):
             confidence=conf,
             entry_price=px,
             stop_loss=stop,
-            take_profit=None,
+            take_profit=tp,
             position_size_pct=alloc_pct,
             leverage=lev,
             regime_id=int(regime_state.state_id),
@@ -302,7 +485,12 @@ class MidVolCautiousStrategy(BaseStrategy):
             timestamp=ts_dt if isinstance(ts_dt, datetime) else datetime.now(timezone.utc),
             reasoning=reason,
             strategy_name=self.name,
-            metadata={"bucket": "mid_vol", "trend_ok": trend_ok},
+            metadata={
+                "bucket": "mid_vol",
+                "trend_ok": trend_ok,
+                "entry_mode": self.cfg.entry_mode.mode,
+                **dip_info,
+            },
         )
 
 
@@ -332,9 +520,11 @@ class HighVolDefensiveStrategy(BaseStrategy):
         lev = 1.0
         stop = float(ema_line - float(bs.high_vol_stop_ema_atr_mult) * atr)
         conf = self._base_confidence(regime_state)
+        tp = compute_take_profit(px, stop, float(atr), "high_vol", Direction.LONG)
         reason = (
             f"{self.name}: high-vol — alloc={alloc_pct:.0%}; "
             f"stop=EMA{ind.ema_window}-{bs.high_vol_stop_ema_atr_mult:g}ATR={stop:.4f}"
+            + (f"; tp={tp:.4f}" if tp is not None else "; tp=off")
         )
         ts = bars.index[-1]
         ts_dt = ts.to_pydatetime() if hasattr(ts, "to_pydatetime") else datetime.now(timezone.utc)
@@ -346,7 +536,7 @@ class HighVolDefensiveStrategy(BaseStrategy):
             confidence=conf,
             entry_price=px,
             stop_loss=stop,
-            take_profit=None,
+            take_profit=tp,
             position_size_pct=alloc_pct,
             leverage=lev,
             regime_id=int(regime_state.state_id),
@@ -421,7 +611,39 @@ class StrategyOrchestrator:
         self._high = HighVolDefensiveStrategy(self.strategy_cfg)
         self._regime_id_to_strategy: Dict[int, BaseStrategy] = {}
         self._vol_rank_by_regime_id: Dict[int, int] = {}
+        self._stop_out_cooldown: Dict[str, datetime] = {}
+        self._cooldown_bars: int = int(
+            getattr(self.strategy_cfg.regime_routing, "reentry_cooldown_bars", 288)
+        )  # bars before re-entry allowed after a stop
         self._rebuild_mapping()
+
+    def record_stop_out(self, symbol: str, *, bar_time: Optional[datetime] = None) -> None:
+        """Remember a stop-out on ``symbol`` for :meth:`generate_signals` re-entry cooldown."""
+        t = bar_time if bar_time is not None else datetime.now(timezone.utc)
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        else:
+            t = t.astimezone(timezone.utc)
+        self._stop_out_cooldown[str(symbol)] = t
+
+    @staticmethod
+    def _bars_after_stop_timestamp(df: pd.DataFrame, stop_bar_end: datetime) -> int:
+        """Count bars in ``df`` whose timestamp is strictly after ``stop_bar_end``.
+
+        ``stop_bar_end`` is the label of the bar where the stop fired (same as
+        ``record_stop_out(..., bar_time=...)``). Re-entry is blocked while this
+        count is ``< cooldown_bars`` (full bars *after* the stop bar only).
+        """
+        if df is None or len(df) == 0:
+            return 0
+        stop_ts = pd.Timestamp(stop_bar_end)
+        if stop_ts.tz is None:
+            stop_ts = stop_ts.tz_localize("UTC")
+        else:
+            stop_ts = stop_ts.tz_convert("UTC")
+        idx = pd.to_datetime(df.index, utc=True)
+        pos = int(idx.searchsorted(stop_ts, side="right"))
+        return int(len(idx) - pos)
 
     def update_regime_infos(self, regime_infos: List[RegimeInfo]) -> None:
         """Call after HMM retrain so vol ranks and strategy mapping stay aligned."""
@@ -503,10 +725,43 @@ class StrategyOrchestrator:
             if sig is None:
                 continue
 
+            # EUPHORIA trend-confirmation gate using DAILY EMA200 to reduce intraday whipsaw.
+            if (regime_name or "").upper() == "EUPHORIA":
+                c_intraday = _col(df, "close")
+                # Resample to daily closes (UTC) for trend filter
+                try:
+                    daily_close = c_intraday.resample("1D").last().dropna()
+                except Exception:
+                    daily_close = c_intraday
+                if len(daily_close) >= 200:
+                    ema200 = _ema(daily_close, 200)
+                    ema50 = _ema(daily_close, 50)
+                    ema200_now = float(ema200.iloc[-1])
+                    ema50_now = float(ema50.iloc[-1])
+                    px_now = float(daily_close.iloc[-1])
+                    trend_confirmed = (px_now > ema200_now) and (ema50_now > ema200_now)
+                    if not trend_confirmed:
+                        sig.position_size_pct = 0.0
+                        sig.metadata = dict(sig.metadata)
+                        sig.metadata["euphoria_trend_gate"] = "blocked_daily_ema"
+                        sig.reasoning = f"{sig.reasoning} | EUPHORIA daily-EMA200 gate blocked"
+
             shock = detect_shock(df, self.strategy_cfg)
             sig = self._apply_defensive_overlays(sig, regime_state, shock, is_crash_label)
             sig = self._apply_uncertainty(sig, uncertain, regime_state)
+            sig = self._apply_regime_allocation_cap(sig, regime_state)
             sig = self._apply_rebalance_gate(sym, sig, current_allocations_pct)
+
+            # Re-entry cooldown: no new allocation until enough bars after a stop-out.
+            last_stop = self._stop_out_cooldown.get(str(sym))
+            if last_stop is not None and float(sig.position_size_pct) > 0.0:
+                bars_since = self._bars_after_stop_timestamp(df, last_stop)
+                if bars_since < self._cooldown_bars:
+                    sig.position_size_pct = 0.0
+                    sig.metadata = dict(sig.metadata)
+                    sig.metadata["reentry_cooldown"] = True
+                    sig.metadata["reentry_cooldown_bars"] = bars_since
+                    sig.reasoning = f"{sig.reasoning} | re-entry cooldown active"
 
             out.append(sig)
         return out
@@ -570,6 +825,32 @@ class StrategyOrchestrator:
         sig.metadata["hmm_uncertainty_mult"] = u_mult
         return sig
 
+    def _apply_regime_allocation_cap(
+        self,
+        sig: Signal,
+        regime_state: RegimeState,
+    ) -> Signal:
+        """Clamp ``position_size_pct`` to the per-regime cap (config-driven, asset-aware).
+
+        Runs after defensive overlays and uncertainty, before the rebalance gate, so
+        the cap is the final ceiling on target allocation that live and backtest paths
+        consume. Never raises allocation; preserves explicit zero/exit.
+        """
+        cap_cfg = getattr(self.strategy_cfg, "regime_allocation_cap", None)
+        if cap_cfg is None:
+            return sig
+        capped, cap_applied = apply_regime_allocation_cap(
+            sig.position_size_pct, regime_state.label, cap_cfg
+        )
+        if cap_applied is not None:
+            sig.position_size_pct = float(capped)
+            sig.metadata = dict(sig.metadata)
+            sig.metadata["regime_allocation_cap_applied"] = float(cap_applied)
+            sig.reasoning = (
+                f"{sig.reasoning} | regime cap[{(regime_state.label or '').upper()}]={cap_applied:.0%}"
+            )
+        return sig
+
     def _apply_rebalance_gate(
         self,
         symbol: str,
@@ -604,7 +885,10 @@ __all__ = [
     "HighVolDefensiveStrategy",
     "StrategyOrchestrator",
     "allocation_delta_exceeds_rebalance",
+    "apply_regime_allocation_cap",
+    "compute_take_profit",
     "detect_shock",
+    "passes_dip_gate",
     "DEFENSIVE_LABELS",
     "CRASH_LABELS",
     "LABEL_TO_STRATEGY",

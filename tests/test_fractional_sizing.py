@@ -73,10 +73,42 @@ def _state(equity: float = 2000.0, **overrides) -> PortfolioState:
 # ---- P0-1: RiskManager wires qty + notional ---------------------------------
 
 
-def test_validate_signal_stamps_qty_and_notional_for_fractional_account():
+def _pin_risk_defaults(monkeypatch):
+    """Pin every RISK field the sizing math depends on so the test is fully
+    deterministic regardless of prior tests mutating config state, of env
+    differences (ASSET_MARKET, LIVE_CAPITAL_USD, ...), or of the developer
+    editing config defaults. Uses monkeypatch so each value is auto-restored
+    at teardown.
+    """
+    monkeypatch.setattr(config.RISK, "fractional_shares", True, raising=False)
+    monkeypatch.setattr(config.RISK, "fractional_min_qty", 0.001, raising=False)
+    monkeypatch.setattr(config.RISK, "max_risk_per_trade", 0.01, raising=False)
+    monkeypatch.setattr(config.RISK, "max_single_position", 0.15, raising=False)
+    monkeypatch.setattr(config.RISK, "max_exposure", 0.80, raising=False)
+    monkeypatch.setattr(config.RISK, "min_cash_buffer", 0.20, raising=False)
+    monkeypatch.setattr(config.RISK, "min_position_usd", 20.0, raising=False)
+    monkeypatch.setattr(config.RISK, "correlation_reduce", 0.70, raising=False)
+    monkeypatch.setattr(config.RISK, "correlation_reject", 0.85, raising=False)
+    monkeypatch.setattr(config.RISK, "correlation_size_reduction_mult", 0.50, raising=False)
+    monkeypatch.setattr(config.RISK, "max_daily_trades", 20, raising=False)
+    monkeypatch.setattr(config.RISK, "max_concurrent", 5, raising=False)
+    monkeypatch.setattr(config.RISK, "max_sector_exposure", 0.30, raising=False)
+    monkeypatch.setattr(config.RISK, "daily_dd_reduce", 0.02, raising=False)
+    monkeypatch.setattr(config.RISK, "daily_dd_halt", 0.03, raising=False)
+    monkeypatch.setattr(config.RISK, "weekly_dd_reduce", 0.05, raising=False)
+    monkeypatch.setattr(config.RISK, "weekly_dd_halt", 0.07, raising=False)
+    monkeypatch.setattr(config.RISK, "max_dd_from_peak", 0.10, raising=False)
+    monkeypatch.setattr(config.RISK, "duplicate_signal_window_seconds", 60, raising=False)
+
+
+def test_validate_signal_stamps_qty_and_notional_for_fractional_account(monkeypatch):
     """Reproduces the audit bug: prior behaviour produced an approved signal with
-    no `qty`/`notional`. RiskManager must now stamp both fields end-to-end."""
-    config.RISK.fractional_shares = True
+    no `qty`/`notional`. RiskManager must now stamp both fields end-to-end.
+
+    All RISK fields the sizing math depends on are pinned so this test does not
+    drift if some other test mutates ``config.RISK.*`` and forgets to restore.
+    """
+    _pin_risk_defaults(monkeypatch)
     rm = RiskManager(notifier=MagicMock())
     decision = rm.validate_signal(_signal(), _state(equity=2000.0))
     assert decision.approved is True, decision.rejection_reason
@@ -84,40 +116,39 @@ def test_validate_signal_stamps_qty_and_notional_for_fractional_account():
     assert getattr(out, "qty", None) is not None
     assert getattr(out, "notional", None) is not None
     assert out.qty > 0
-    # At $2k equity * 15% / $500 SPY = 0.6 shares
-    assert 0.4 < float(out.qty) < 1.0
+    # At $2k equity * 15% (regime cap binds; pos_pct_from_risk = 0.25)
+    # / $500 SPY = 0.6 shares.
+    assert 0.4 < float(out.qty) < 1.0, (
+        f"Expected ~0.6 shares; got qty={out.qty} position_size_pct={out.position_size_pct}"
+    )
     assert float(out.notional) <= 2000.0 * 0.15 + 1e-6
 
 
-def test_validate_signal_whole_share_mode_rejects_zero_qty_for_spy_at_2k():
-    config.RISK.fractional_shares = False
+def test_validate_signal_whole_share_mode_rejects_zero_qty_for_spy_at_2k(monkeypatch):
+    _pin_risk_defaults(monkeypatch)
+    monkeypatch.setattr(config.RISK, "fractional_shares", False, raising=False)
     rm = RiskManager(notifier=MagicMock())
-    try:
-        decision = rm.validate_signal(_signal(), _state(equity=2000.0))
-        assert decision.approved is False
-        assert (
-            "zero" in (decision.rejection_reason or "").lower()
-            or "minimum" in (decision.rejection_reason or "").lower()
-        )
-    finally:
-        config.RISK.fractional_shares = True
+    decision = rm.validate_signal(_signal(), _state(equity=2000.0))
+    assert decision.approved is False
+    assert (
+        "zero" in (decision.rejection_reason or "").lower()
+        or "minimum" in (decision.rejection_reason or "").lower()
+    )
 
 
-def test_validate_signal_whole_share_mode_floors_qty_on_affordable_symbol():
-    config.RISK.fractional_shares = False
+def test_validate_signal_whole_share_mode_floors_qty_on_affordable_symbol(monkeypatch):
+    _pin_risk_defaults(monkeypatch)
+    monkeypatch.setattr(config.RISK, "fractional_shares", False, raising=False)
     rm = RiskManager(notifier=MagicMock())
-    try:
-        # NVDA-like price; with $30k equity and 15% cap -> $4500 -> 32 shares at $140
-        decision = rm.validate_signal(
-            _signal(symbol="NVDA", entry_price=140.0, stop_loss=130.0),
-            _state(equity=30000.0),
-        )
-        assert decision.approved is True, decision.rejection_reason
-        q = float(decision.modified_signal.qty)
-        assert q == float(int(q))
-        assert q >= 1.0
-    finally:
-        config.RISK.fractional_shares = True
+    # NVDA-like price; with $30k equity and 15% cap -> $4500 -> 32 shares at $140
+    decision = rm.validate_signal(
+        _signal(symbol="NVDA", entry_price=140.0, stop_loss=130.0),
+        _state(equity=30000.0),
+    )
+    assert decision.approved is True, decision.rejection_reason
+    q = float(decision.modified_signal.qty)
+    assert q == float(int(q))
+    assert q >= 1.0
 
 
 # ---- P0-2: executor routes fractional through market+DAY simple --------------
@@ -130,7 +161,10 @@ def _make_executor():
     return ex
 
 
-def test_fractional_qty_uses_market_day_simple_order():
+def test_fractional_qty_uses_market_day_simple_order(monkeypatch):
+    # Pin equities so the test result doesn't flip on a developer shell where
+    # ASSET_MARKET=crypto is exported (in which case TIF would be IOC).
+    monkeypatch.setattr("broker.order_executor.config.is_crypto_market", lambda: False)
     ex = _make_executor()
     submitted = MagicMock()
     submitted.id = "ord-frac-1"
@@ -213,7 +247,10 @@ def test_fractional_executor_avoids_bracket_and_gtc_paths():
     assert isinstance(req, MarketOrderRequest)
 
 
-def test_whole_share_signal_still_uses_limit_first_and_gtc_stop():
+def test_whole_share_signal_still_uses_limit_first_and_gtc_stop(monkeypatch):
+    # Pin equities — on crypto, broker-side stops are not supported and the
+    # protective leg becomes a soft stop instead.
+    monkeypatch.setattr("broker.order_executor.config.is_crypto_market", lambda: False)
     ex = _make_executor()
     limit_order = MagicMock(id="lim-2")
     ex.client.submit_order.return_value = limit_order
@@ -292,7 +329,8 @@ def test_soft_stop_triggers_close_on_breach():
     }
     # Simulate price drop below stop
     out = ex.evaluate_soft_stops({"SPY": 479.0})
-    assert out.get("SPY") == "closed"
+    # Soft-stop evaluator now distinguishes stop vs take-profit closes (P0-1/P0-2).
+    assert out.get("SPY") in {"closed", "closed_stop"}
     ex.client.close_position.assert_called_with("SPY")
     assert "SPY" not in ex.soft_stops
 

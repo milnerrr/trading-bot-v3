@@ -10,7 +10,7 @@ __pycache__/
 data/trades.db
 data/sentiment_article_cache.sqlite
 data/backtest_news_corpus/
-backtest_logs/sentiment_cace.db
+data/backtest_cache/
 
 # IDE
 .vscode/

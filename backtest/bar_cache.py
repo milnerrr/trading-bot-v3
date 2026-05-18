@@ -26,6 +26,8 @@ from typing import Iterable, List, Optional
 
 import pandas as pd
 
+from path_sanitize import sanitize_path_component
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,8 +96,10 @@ class BarCacheKey:
             f"{_ts_token(self.end)}|{_feed_token(self.feed)}|{str(self.market).lower()}"
         )
         digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+        sym_safe = sanitize_path_component(self.symbol.upper())
+        tf_safe = sanitize_path_component(self.timeframe)
         return (
-            f"{self.symbol.upper()}_{self.timeframe}_{_ts_token(self.start)}_"
+            f"{sym_safe}_{tf_safe}_{_ts_token(self.start)}_"
             f"{_ts_token(self.end)}_{_feed_token(self.feed)}_{digest}"
         )
 

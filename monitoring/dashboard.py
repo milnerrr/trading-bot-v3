@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -159,7 +159,7 @@ def write_dashboard_state(path: str, state: RichDashboardState) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     payload = asdict(state)
-    payload["updated_at"] = datetime.utcnow().isoformat()
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     p.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
 
 

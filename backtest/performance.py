@@ -115,6 +115,9 @@ def compute_performance_metrics(
             sharpe=("ret", lambda x: _safe_div(float(np.mean(x)) * np.sqrt(252.0), float(np.std(x, ddof=0)))),
         )
         regime_stats["pct_time_in"] = regime_stats["pct_time_in"] / regime_stats["pct_time_in"].sum()
+        if "regime_name" not in trades_df.columns:
+            trades_df = trades_df.copy()
+            trades_df["regime_name"] = "UNKNOWN"
         trade_reg = trades_df.groupby("regime_name", as_index=False).agg(
             avg_trade_pnl=("pnl", "mean"),
             win_rate=("pnl", lambda x: float((x > 0).mean()) if len(x) else 0.0),

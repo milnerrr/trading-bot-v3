@@ -622,6 +622,12 @@ class VolatilityHmmEngine:
             ).strip()
         except Exception:
             commit = ""
+        # Asset market / training symbol — populated from config at save time
+        # so consumers can detect a model trained against the wrong market.
+        try:
+            from config import ASSET_MARKET as _ASSET_MARKET
+        except Exception:
+            _ASSET_MARKET = "equities"
         doc = {
             "training_date_utc": self._training_meta.get("training_date"),
             "n_components": self._training_meta.get("n_components"),
@@ -633,6 +639,8 @@ class VolatilityHmmEngine:
             "labels": list(self._training_meta.get("labels", []) or []),
             "feature_engine_mode": getattr(HMM_CFG, "feature_engine_mode", "full"),
             "training_timeframe": getattr(HMM_CFG, "training_timeframe", "1Day"),
+            "training_symbol": str(getattr(HMM_CFG, "training_symbol", "") or ""),
+            "asset_market": str(_ASSET_MARKET),
             "git_commit": commit,
             "saved_model_path": pkl_path,
         }

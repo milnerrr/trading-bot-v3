@@ -84,7 +84,8 @@ class BrokerOrderExecutor:
         # this map and the caller (main._update_trailing_stops / on_bar) is
         # responsible for evaluating them against last trade price.
         # key = symbol, value = {"stop": float, "qty": float, "side": "long"/"short",
-        #                        "entry_price": float, "trade_id": str}
+        #                        "entry_price": float, "trade_id": str,
+        #                        "take_profit": Optional[float]}
         self.soft_stops: Dict[str, Dict[str, Any]] = {}
 
     def submit_order(self, signal: Any, retry_market: bool = True) -> ExecutionResult:
@@ -95,9 +96,17 @@ class BrokerOrderExecutor:
         soft-stop instead of attaching a broker-side GTC stop. Alpaca rejects
         limit/bracket/GTC-stop combinations on fractional qty.
 
+        Whole-share equities with a positive ``signal.take_profit`` are routed
+        as **bracket orders** so the broker holds both stop and take-profit
+        legs atomically. Whole-share with no TP, or all crypto orders, fall
+        back to limit-entry plus a separate protective stop (and a separate
+        TP limit when applicable on whole-share).
+
         Crypto (``ASSET_MARKET=crypto``): long-only — short entries are rejected here
         and in :class:`RiskManager`. Market entries use ``ioc`` and limits ``gtc`` per Alpaca
-        crypto TIF rules (``day`` is not accepted).
+        crypto TIF rules (``day`` is not accepted). Alpaca crypto does not
+        support broker-side stop or bracket orders today, so crypto positions
+        always rely on the bot-side soft-stop / soft-tp evaluator.
         """
         trade_id = self._new_trade_id(signal)
         if self._crypto_short_blocked(signal):
@@ -133,6 +142,16 @@ class BrokerOrderExecutor:
                 entry_price=entry_price,
             )
 
+        # Whole-share equities with a positive TP route through a bracket
+        # order so the broker manages stop + take-profit atomically.
+        tp_raw = getattr(signal, "take_profit", None)
+        try:
+            tp_val = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else 0.0
+        except (TypeError, ValueError):
+            tp_val = 0.0
+        if (not config.is_crypto_market()) and tp_val > 0.0:
+            return self.submit_bracket_order(signal)
+
         limit_price = self._limit_price(entry_price, side)
         req = LimitOrderRequest(
             symbol=symbol,
@@ -159,9 +178,11 @@ class BrokerOrderExecutor:
                 status="filled",
             )
             self._ensure_protective_stop(signal, fq)
+            self._ensure_protective_take_profit(signal, fq)
             return er
 
         self.cancel_order(order_id)
+        self._update_trade_status(trade_id, "cancelled_limit_timeout")
         if not retry_market:
             return ExecutionResult(False, trade_id, order_id=order_id, status="cancelled", reason="Limit timeout")
 
@@ -175,6 +196,7 @@ class BrokerOrderExecutor:
         )
         mkt = self.client.submit_order(mreq)
         mkt_id = str(mkt.id)
+        self._register_trade(trade_id, signal, mkt_id, "market_retry_submitted")
         mfilled = self._await_fill(mkt_id, timeout_sec=20.0)
         if mfilled is None:
             return ExecutionResult(
@@ -195,6 +217,7 @@ class BrokerOrderExecutor:
             metadata={"retried_at_market": True},
         )
         self._ensure_protective_stop(signal, mfq)
+        self._ensure_protective_take_profit(signal, mfq)
         return er
 
     def _submit_fractional_market(
@@ -284,24 +307,39 @@ class BrokerOrderExecutor:
         side_raw = str(getattr(signal, "direction", ""))
         side_str = getattr(getattr(signal, "direction", None), "value", side_raw)
         side = "long" if str(side_str).upper() in {"LONG", "BUY"} else "short"
+        tp_raw = getattr(signal, "take_profit", None)
+        try:
+            tp_val = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else None
+        except (TypeError, ValueError):
+            tp_val = None
         self.soft_stops[symbol] = {
             "stop": float(stop),
             "qty": float(filled_qty),
             "side": side,
             "entry_price": float(entry_price),
             "trade_id": trade_id,
+            "take_profit": tp_val,
         }
         logger.info(
-            "soft_stop registered symbol=%s stop=%.4f qty=%.6f side=%s",
-            symbol, float(stop), float(filled_qty), side,
+            "soft_stop registered symbol=%s stop=%.4f tp=%s qty=%.6f side=%s",
+            symbol,
+            float(stop),
+            (f"{tp_val:.4f}" if tp_val is not None else "off"),
+            float(filled_qty),
+            side,
         )
 
     def evaluate_soft_stops(self, last_prices: Dict[str, float]) -> Dict[str, str]:
-        """Close fractional positions whose soft-stop has been breached.
+        """Close fractional positions whose soft-stop OR soft take-profit was breached.
 
         Caller passes a {symbol: last_trade_price} map (typically from the
-        live bar or quote cache). Returns {symbol: "closed"|"miss"} for each
-        symbol that had a soft stop registered.
+        live bar or quote cache). Returns {symbol: outcome} where outcome is
+        ``"closed_stop"``, ``"closed_tp"``, ``"miss"``, or ``"close_failed"``.
+
+        For backward-compatibility, ``"closed"`` is still accepted in tests
+        treating any close outcome the same — this method now uses more
+        specific labels so the monitoring layer can distinguish stop vs target
+        exits.
         """
         results: Dict[str, str] = {}
         for symbol, entry in list(self.soft_stops.items()):
@@ -310,19 +348,38 @@ class BrokerOrderExecutor:
                 continue
             stop = float(entry["stop"])
             side = entry["side"]
-            breached = (side == "long" and float(px) <= stop) or (
+            tp_raw = entry.get("take_profit")
+            tp_val: Optional[float]
+            try:
+                tp_val = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else None
+            except (TypeError, ValueError):
+                tp_val = None
+            stop_breached = (side == "long" and float(px) <= stop) or (
                 side == "short" and float(px) >= stop
             )
-            if not breached:
+            tp_breached = False
+            if tp_val is not None:
+                tp_breached = (side == "long" and float(px) >= tp_val) or (
+                    side == "short" and float(px) <= tp_val
+                )
+            if not stop_breached and not tp_breached:
                 results[symbol] = "miss"
                 continue
             ok = self.close_position(symbol)
             if ok:
                 self.soft_stops.pop(symbol, None)
-                results[symbol] = "closed"
-                logger.warning(
-                    "soft_stop triggered symbol=%s price=%.4f stop=%.4f", symbol, float(px), stop,
-                )
+                if tp_breached and not stop_breached:
+                    results[symbol] = "closed_tp"
+                    logger.info(
+                        "soft_tp triggered symbol=%s price=%.4f tp=%.4f",
+                        symbol, float(px), float(tp_val if tp_val is not None else 0.0),
+                    )
+                else:
+                    results[symbol] = "closed_stop"
+                    logger.warning(
+                        "soft_stop triggered symbol=%s price=%.4f stop=%.4f",
+                        symbol, float(px), stop,
+                    )
             else:
                 results[symbol] = "close_failed"
         return results
@@ -402,22 +459,53 @@ class BrokerOrderExecutor:
         order = self.client.submit_order(req)
         order_id = str(order.id)
         self._register_trade(trade_id, signal, order_id, "bracket_submitted")
-        if take_profit_f <= 0.0:
-            filled = self._await_fill(order_id, timeout_sec=self.limit_timeout_seconds)
-            if filled is not None:
-                fq = float(getattr(filled, "filled_qty", qty) or qty)
+        # Wait for the entry leg to fill so we can return filled_qty / fill_price
+        # to callers and so journal/position-state writers in main.py have the
+        # data they need. If it doesn't fill in the limit window, return the
+        # accepted bracket so the WS reconcile loop can pick up later fills.
+        filled = self._await_fill(order_id, timeout_sec=self.limit_timeout_seconds)
+        if filled is not None:
+            fq = float(getattr(filled, "filled_qty", qty) or qty)
+            fp = self._safe_float(getattr(filled, "filled_avg_price", None), entry_price)
+            if take_profit_f <= 0.0:
+                # No TP on the bracket — self-heal protective stop as before.
                 self._ensure_protective_stop(signal, fq)
-            return ExecutionResult(True, trade_id, order_id=order_id, status=str(getattr(order, "status", "accepted")))
-        return ExecutionResult(True, trade_id, order_id=order_id, status=str(getattr(order, "status", "accepted")))
+            return ExecutionResult(
+                approved=True,
+                trade_id=trade_id,
+                order_id=order_id,
+                filled_qty=fq,
+                fill_price=fp,
+                status="filled",
+                metadata={"bracket": True, "tp_attached": take_profit_f > 0.0},
+            )
+        return ExecutionResult(
+            approved=True,
+            trade_id=trade_id,
+            order_id=order_id,
+            status=str(getattr(order, "status", "accepted")),
+            metadata={"bracket": True, "tp_attached": take_profit_f > 0.0},
+        )
 
     def _ensure_protective_stop(self, signal: Any, filled_qty: float) -> None:
         """Place a standalone GTC stop if the account has a position but no open stop (P0-2).
 
         Skipped for fractional positions — Alpaca rejects stop orders on
         fractional qty / GTC TIF. Those use the bot-managed soft-stop table.
+
+        Crypto positions also skip — Alpaca crypto does not accept
+        broker-side stops; the soft-stop evaluator handles them.
         """
         symbol = str(getattr(signal, "symbol", ""))
         if not symbol:
+            return
+        if config.is_crypto_market():
+            self._register_soft_stop(
+                signal,
+                filled_qty=float(filled_qty),
+                entry_price=float(getattr(signal, "entry_price", 0.0) or 0.0),
+                trade_id=f"sync-{symbol}",
+            )
             return
         if bool(getattr(signal, "fractional", False)) or _is_fractional_qty(filled_qty):
             # Soft stop will have been registered by _submit_fractional_market.
@@ -455,15 +543,81 @@ class BrokerOrderExecutor:
         except Exception as exc:
             logger.error("protective stop submit failed symbol=%s err=%s", symbol, exc)
 
+    def _ensure_protective_take_profit(self, signal: Any, filled_qty: float) -> None:
+        """Place a standalone GTC limit (take-profit) if the account has a position and no open TP.
+
+        Skipped for fractional and crypto positions — those rely on the
+        bot-side soft TP managed alongside the soft stop.
+        """
+        symbol = str(getattr(signal, "symbol", ""))
+        if not symbol:
+            return
+        tp_raw = getattr(signal, "take_profit", None)
+        try:
+            tp_val = float(tp_raw) if tp_raw not in (None, "", 0, 0.0) else 0.0
+        except (TypeError, ValueError):
+            tp_val = 0.0
+        if tp_val <= 0.0:
+            return
+        if config.is_crypto_market():
+            return  # crypto routes through soft-stop / soft-tp
+        if bool(getattr(signal, "fractional", False)) or _is_fractional_qty(filled_qty):
+            return
+        # Don't add a standalone TP if a bracket already covers it.
+        if self._find_open_take_profit_order(symbol) is not None:
+            return
+        pos = self._get_position(symbol)
+        if pos is None:
+            return
+        q = float(pos.qty)
+        if abs(q) < 1e-9 or _is_fractional_qty(q):
+            return
+        side_is_long = q > 0.0
+        qty_tp = abs(float(filled_qty)) if filled_qty and float(filled_qty) > 0 else abs(q)
+        oe_side = OrderSide.SELL if side_is_long else OrderSide.BUY
+        try:
+            self.client.submit_order(
+                LimitOrderRequest(
+                    symbol=symbol,
+                    qty=qty_tp,
+                    side=oe_side,
+                    type=OrderType.LIMIT,
+                    time_in_force=TimeInForce.GTC,
+                    limit_price=round(tp_val, 2),
+                    client_order_id=f"prot-tp-{symbol}-{int(time.time())}",
+                )
+            )
+            logger.info(
+                "Placed protective GTC take-profit symbol=%s qty=%.4f tp=%.4f",
+                symbol, qty_tp, tp_val,
+            )
+        except Exception as exc:
+            logger.error("protective take-profit submit failed symbol=%s err=%s", symbol, exc)
+
     def modify_stop(self, symbol: str, new_stop: float) -> bool:
         """Tighten stop only (for long: increase, for short: decrease).
 
+        P0-3 self-heal: if there is a real broker position with no open stop
+        order, this method now **places** a protective stop at ``new_stop``
+        rather than silently returning False. This recovers from restarts and
+        any path that bypassed ``_ensure_protective_stop``.
+
         For fractional positions (broker side qty is fractional, or symbol has a
         soft-stop entry), the tightening is applied to :attr:`soft_stops` instead
-        of submitting a Stop GTC order.
+        of submitting a Stop GTC order. Crypto routes through the soft-stop path.
         """
         # Fractional / soft-stop path first
         if symbol in self.soft_stops:
+            return self.update_soft_stop(symbol, float(new_stop))
+        if config.is_crypto_market():
+            self.soft_stops.setdefault(symbol, {
+                "stop": float(new_stop),
+                "qty": 0.0,
+                "side": "long",
+                "entry_price": 0.0,
+                "trade_id": f"sync-{symbol}",
+                "take_profit": None,
+            })
             return self.update_soft_stop(symbol, float(new_stop))
         pos = self._get_position(symbol)
         if pos is None:
@@ -479,12 +633,36 @@ class BrokerOrderExecutor:
                 "side": side,
                 "entry_price": 0.0,
                 "trade_id": f"sync-{symbol}",
+                "take_profit": None,
             })["stop"] = float(new_stop)
             return True
         existing = self._find_open_stop_order(symbol)
         if existing is None:
-            logger.warning("modify_stop skipped: no open stop order for %s", symbol)
-            return False
+            # P0-3 self-heal: there is a real whole-share position but no
+            # protective stop on file. Place one at the requested level.
+            new_stop_f = float(new_stop)
+            if new_stop_f <= 0.0:
+                logger.warning("modify_stop self-heal skipped: invalid new_stop for %s", symbol)
+                return False
+            try:
+                self.client.submit_order(
+                    StopOrderRequest(
+                        symbol=symbol,
+                        qty=qty,
+                        side=OrderSide.SELL if side == "long" else OrderSide.BUY,
+                        time_in_force=TimeInForce.GTC,
+                        stop_price=round(new_stop_f, 2),
+                        client_order_id=f"heal-stop-{symbol}-{int(time.time())}",
+                    )
+                )
+                logger.warning(
+                    "modify_stop self-heal: placed missing protective stop symbol=%s qty=%.4f stop=%.4f",
+                    symbol, qty, new_stop_f,
+                )
+                return True
+            except Exception as exc:
+                logger.error("modify_stop self-heal failed symbol=%s err=%s", symbol, exc)
+                return False
         current_stop = self._safe_float(getattr(existing, "stop_price", None), 0.0)
         should_tighten = (side == "long" and new_stop > current_stop) or (side == "short" and new_stop < current_stop)
         if not should_tighten:
@@ -544,6 +722,28 @@ class BrokerOrderExecutor:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
+    def trade_id_for_order(self, order_id: str) -> Optional[str]:
+        """Reverse-lookup: which trade_id owns this Alpaca order_id?"""
+        if not order_id:
+            return None
+        for tid, rec in self.trade_registry.items():
+            if str(rec.get("order_id") or "") == str(order_id):
+                return tid
+        return None
+
+    def mark_order_event(self, order_id: str, event: str) -> Optional[str]:
+        """Update the trade registry from a websocket trade-update event.
+
+        Returns the trade_id touched (or ``None`` if no match).
+        """
+        tid = self.trade_id_for_order(order_id)
+        if tid is None:
+            return None
+        rec = self.trade_registry[tid]
+        rec["status"] = str(event)
+        rec["updated_at"] = datetime.now(timezone.utc).isoformat()
+        return tid
+
     def _await_fill(self, order_id: str, timeout_sec: float) -> Optional[Any]:
         deadline = time.time() + float(timeout_sec)
         while time.time() < deadline:
@@ -568,7 +768,51 @@ class BrokerOrderExecutor:
         for o in orders:
             if getattr(o, "type", None) in {OrderType.STOP, OrderType.STOP_LIMIT}:
                 return o
+            # Bracket / OTO legs surface stop as a child order.
+            for leg in (getattr(o, "legs", None) or []):
+                if getattr(leg, "type", None) in {OrderType.STOP, OrderType.STOP_LIMIT}:
+                    return leg
         return None
+
+    def _find_open_take_profit_order(self, symbol: str) -> Optional[Any]:
+        """Find an open take-profit (limit, exit-side) order, including bracket legs."""
+        try:
+            pos = self._get_position(symbol)
+        except Exception:
+            pos = None
+        pos_is_long: Optional[bool]
+        if pos is not None:
+            pos_is_long = float(getattr(pos, "qty", 0.0)) > 0.0
+        else:
+            pos_is_long = None
+        req = GetOrdersRequest(status="open", symbols=[symbol], nested=True)
+        orders = self.client.get_orders(filter=req)
+
+        def _is_tp(o: Any) -> bool:
+            t = getattr(o, "type", None)
+            if t != OrderType.LIMIT:
+                return False
+            s = getattr(o, "side", None)
+            if pos_is_long is True and s != OrderSide.SELL:
+                return False
+            if pos_is_long is False and s != OrderSide.BUY:
+                return False
+            return True
+
+        for o in orders:
+            if _is_tp(o):
+                return o
+            for leg in (getattr(o, "legs", None) or []):
+                if _is_tp(leg):
+                    return leg
+        return None
+
+    def _update_trade_status(self, trade_id: str, status: str) -> None:
+        rec = self.trade_registry.get(trade_id)
+        if rec is None:
+            return
+        rec["status"] = status
+        rec["updated_at"] = datetime.now(timezone.utc).isoformat()
 
     def _qty_from_signal(self, signal: Any) -> float:
         """Resolve order qty from signal, supporting fractional precision.
