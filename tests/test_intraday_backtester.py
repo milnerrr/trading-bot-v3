@@ -15,6 +15,8 @@ We synthesise data so the tests don't hit Alpaca.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -330,3 +332,64 @@ def test_5m_path_uses_5min_indicators_not_daily(monkeypatch):
         "5m strategy bar's last close always equalled the daily close — "
         "indicator divergence test failed (path may be using daily bars)."
     )
+
+
+def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
+    def _fake_runner(**_kwargs):
+        eq = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp("2026-01-01", tz="UTC")],
+                "symbol": ["BTC/USD"],
+                "equity": [2000.0],
+                "cash": [2000.0],
+                "close": [100.0],
+                "shares": [0.0],
+                "open_positions": [0],
+                "bar_index": [0],
+            }
+        )
+        return (
+            eq,
+            pd.DataFrame(),
+            pd.DataFrame(),
+            {
+                "engine": "discrete",
+                "rejected_signals": 3,
+                "rejected_by_reason": {
+                    "fee_edge": 2,
+                    "existing_position": 1,
+                    "cooldown": 0,
+                    "regime_filter": 0,
+                    "risk_manager": 0,
+                    "invalid_signal": 0,
+                },
+            },
+        )
+
+    monkeypatch.setattr(
+        "backtest.intraday_discrete_runner.run_intraday_discrete_walk_forward",
+        _fake_runner,
+    )
+    monkeypatch.chdir(tmp_path)
+
+    bt = AllocationBacktester(
+        initial_capital=2000.0,
+        signal_timeframe="5Min",
+        intraday_strategy="orchestrated",
+        train_window=10,
+        test_window=5,
+        step_size=5,
+    )
+    bars = _synth_daily(days=30, base_price=100.0)
+    intraday = _synth_intraday_5m(days=5, bars_per_day=5, base_price=100.0)
+    result = bt.run(
+        symbol="BTC/USD",
+        start=datetime(2026, 1, 1),
+        end=datetime(2026, 1, 31),
+        compare=False,
+        provided_bars=bars,
+        provided_intraday_bars=intraday,
+    )
+    meta = json.loads((Path(result.output_dir) / "run_metadata.json").read_text(encoding="utf-8"))
+    assert meta["discrete_engine"]["rejected_signals"] == 3
+    assert meta["discrete_engine"]["rejected_by_reason"]["fee_edge"] == 2

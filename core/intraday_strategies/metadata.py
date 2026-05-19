@@ -71,3 +71,23 @@ def merge_intraday_metadata(
 
 def metadata_complete(meta: Dict[str, Any]) -> bool:
     return REQUIRED_METADATA_KEYS.issubset(set(meta.keys()))
+
+
+def has_minimum_reward_after_fees(
+    entry_price: float,
+    take_profit: Optional[float],
+    round_trip_fee_pct: float,
+    min_edge_multiple: float,
+) -> bool:
+    """True when TP distance clears round-trip fee gate."""
+    try:
+        entry = float(entry_price)
+        tp = float(take_profit) if take_profit is not None else None
+        fee_rt = float(round_trip_fee_pct)
+        mult = float(min_edge_multiple)
+    except (TypeError, ValueError):
+        return False
+    if entry <= 0.0 or tp is None:
+        return False
+    gross_edge_pct = abs(tp - entry) / entry
+    return gross_edge_pct >= fee_rt * mult

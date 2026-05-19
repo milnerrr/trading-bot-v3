@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from core.fast_regime import FastRegimeName
 from core.intraday_strategies.context import FeeAssumptions, StrategyContext
@@ -44,6 +45,78 @@ def test_ema_momentum_returns_none_in_range():
         bars_1m=_trend_bars(),
         bars_5m=_trend_bars(),
         fast_regime=FastRegimeName.RANGE_CRAB.value,
+        fee_assumptions=FeeAssumptions(),
+    )
+    assert strat.evaluate(ctx) is None
+
+
+def test_vwap_mr_blocks_signal_when_tp_edge_below_fee_gate(monkeypatch: pytest.MonkeyPatch):
+    from core.intraday_strategies import vwap_mr as vwap_mod
+
+    bars = _trend_bars(120, up=False)
+    bars.loc[bars.index[-2], "close"] = 50_010
+    bars.loc[bars.index[-1], "close"] = 50_020
+
+    monkeypatch.setattr(vwap_mod, "calc_atr", lambda *_args, **_kwargs: pd.Series(100.0, index=bars.index))
+    monkeypatch.setattr(vwap_mod, "calc_adx", lambda *_args, **_kwargs: pd.Series(10.0, index=bars.index))
+    monkeypatch.setattr(vwap_mod, "rolling_vwap_24h", lambda *_args, **_kwargs: bars["close"] + 50.0)
+    monkeypatch.setattr(vwap_mod, "z_score", lambda *_args, **_kwargs: pd.Series(-2.5, index=bars.index))
+    monkeypatch.setattr(vwap_mod, "has_minimum_reward_after_fees", lambda *_args, **_kwargs: False)
+
+    strat = VWAPMeanReversionStrategy()
+    ctx = StrategyContext(
+        symbol="BTC/USD",
+        bars_1m=bars,
+        bars_5m=bars,
+        fast_regime=FastRegimeName.RANGE_CRAB.value,
+        fee_assumptions=FeeAssumptions(),
+    )
+    assert strat.evaluate(ctx) is None
+
+
+def test_ema_momentum_blocks_signal_when_tp_edge_below_fee_gate(monkeypatch: pytest.MonkeyPatch):
+    from core.intraday_strategies import ema_momentum as ema_mod
+
+    bars = _trend_bars(150, up=True)
+    bars.loc[bars.index[-6:-1], "volume"] = 1_000_000
+    bars.loc[bars.index[-1], "volume"] = 2_500_000
+
+    monkeypatch.setattr(ema_mod, "calc_atr", lambda *_args, **_kwargs: pd.Series(100.0, index=bars.index))
+    monkeypatch.setattr(ema_mod, "calc_adx", lambda *_args, **_kwargs: pd.Series(35.0, index=bars.index))
+
+    def _ema_stub(series: pd.Series, window: int) -> pd.Series:
+        if window == 9:
+            out = pd.Series(np.full(len(series), 100.0), index=series.index)
+            out.iloc[-2] = 100.0
+            out.iloc[-1] = 105.0
+            return out
+        if window == 21:
+            out = pd.Series(np.full(len(series), 101.0), index=series.index)
+            out.iloc[-2] = 102.0
+            out.iloc[-1] = 104.0
+            return out
+        return pd.Series(np.full(len(series), 90.0), index=series.index)
+
+    class _MacdStub:
+        def __init__(self, close):
+            self.close = close
+
+        def macd_diff(self):
+            return pd.Series(np.full(len(self.close), 1.0), index=self.close.index)
+
+    monkeypatch.setattr(ema_mod, "ema", _ema_stub)
+    monkeypatch.setattr(ema_mod, "MACD", _MacdStub)
+    monkeypatch.setattr(ema_mod, "has_minimum_reward_after_fees", lambda *_args, **_kwargs: False)
+
+    strat = EMAMomentumStrategy()
+    ctx = StrategyContext(
+        symbol="BTC/USD",
+        bars_1m=bars,
+        bars_5m=bars,
+        bars_1h=bars.resample("1h").agg(
+            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+        ),
+        fast_regime=FastRegimeName.BULL_TREND.value,
         fee_assumptions=FeeAssumptions(),
     )
     assert strat.evaluate(ctx) is None

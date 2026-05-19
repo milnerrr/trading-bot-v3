@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import time as _time_module
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -11,12 +13,42 @@ import pandas as pd
 import config
 from backtest.discrete_engine import DiscreteBacktestEngine
 from core.intraday_orchestrator import IntradayOrchestrator
-from core.intraday_strategies.indicators import resample_ohlcv
 from core.regime_strategies import Direction
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import VolatilityHmmEngine
+from risk_manager import PortfolioState, PositionState, RiskManager
 
 logger = logging.getLogger(__name__)
+
+# Match live ``TradingSystem`` bar_history retention (main.py tail(5000)).
+_INTRADAY_BAR_LOOKBACK = 5000
+
+# #region agent log
+_DEBUG_LOG_PATH = "/Users/milnerr/Projects/trading-bot-v3/.cursor/debug-936aa7.log"
+
+
+def _agent_dbg(hypothesis_id: str, location: str, message: str, data: dict, *, run_id: str = "pre-fix") -> None:
+    payload = {
+        "sessionId": "936aa7",
+        "runId": run_id,
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "message": message,
+        "data": data,
+        "timestamp": int(_time_module.time() * 1000),
+    }
+    try:
+        with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as _f:
+            _f.write(json.dumps(payload, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def _agent_dbg_sample_bar(i: int) -> bool:
+    return i == 0 or i in (99, 999, 4999, 9999, 19999) or (i > 0 and i % 10000 == 0)
+
+
+# #endregion
 
 
 def _safe_state(regime_id: int, confidence: float, probs: np.ndarray, regime_name: str = "UNKNOWN"):
@@ -81,8 +113,15 @@ def run_intraday_discrete_walk_forward(
         slippage_pct=slippage_pct,
         fill_delay_bars=fill_delay_bars,
         cooldown_bars_after_stop=int(config.INTRADAY.cooldown_bars_after_stop),
+        strategy_cooldown_bars={
+            "vwap_mr": int(getattr(config.INTRADAY.vwap_mr, "cooldown_bars_after_stop", 12)),
+            "ema_momentum": int(getattr(config.INTRADAY.ema_momentum, "cooldown_bars_after_stop", 6)),
+        },
+        min_expected_edge_vs_fees=float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5)),
+        same_bar_exit_policy=str(getattr(config.INTRADAY, "same_bar_exit_policy", "conservative")),
         symbol=symbol,
     )
+    risk_manager = RiskManager()
     orchestrator = IntradayOrchestrator(
         use_hmm_overlay=not fast_regime_only,
         strategy_filter=strategy_mode,
@@ -145,18 +184,50 @@ def run_intraday_discrete_walk_forward(
 
         window_idx = window_intraday.index
         day_regime_cache: Dict[pd.Timestamp, Dict[str, Any]] = {}
+        # #region agent log
+        _fold_t0 = _time_module.time()
+        _agent_dbg(
+            "H4",
+            "intraday_discrete_runner.py:fold_start",
+            "walk_forward_fold",
+            {
+                "window_start": int(window_start),
+                "base_pos": int(base_pos),
+                "window_intraday_bars": int(len(window_idx)),
+                "total_intraday_bars": int(len(intraday_bars)),
+            },
+        )
+        # #endregion
 
         for i in range(len(window_idx)):
             ts = window_idx[i]
             global_pos = base_pos + i
-            bar_slice = intraday_bars.iloc[: global_pos + 1]
+            end_pos = int(global_pos) + 1
+            start_pos = max(0, end_pos - _INTRADAY_BAR_LOOKBACK)
+            bar_slice = intraday_bars.iloc[start_pos:end_pos]
+            # #region agent log
+            if _agent_dbg_sample_bar(i):
+                _agent_dbg(
+                    "H1",
+                    "intraday_discrete_runner.py:bar_loop",
+                    "bar_slice_growth",
+                    {
+                        "i": int(i),
+                        "global_pos": int(global_pos),
+                        "bar_slice_start_pos": int(start_pos),
+                        "bar_slice_len": int(len(bar_slice)),
+                        "fold_elapsed_s": round(_time_module.time() - _fold_t0, 3),
+                    },
+                    run_id="post-fix",
+                )
+            # #endregion
             if len(bar_slice) < 30:
                 continue
 
             ts_norm = pd.Timestamp(ts).tz_convert(timezone.utc).normalize()
             if ts_norm not in day_regime_cache:
-                prior_mask = daily_norm < ts_norm
-                if not prior_mask.any():
+                prior_n = int(daily_norm.searchsorted(ts_norm, side="left"))
+                if prior_n < 1:
                     day_regime_cache[ts_norm] = {
                         "regime_id": -1,
                         "regime_name": "UNKNOWN",
@@ -164,8 +235,16 @@ def run_intraday_discrete_walk_forward(
                         "probs": np.array([1.0]),
                     }
                 else:
-                    last_i = int(np.where(prior_mask)[0][-1])
-                    oos_clean = daily_arr[: last_i + 1]
+                    oos_clean = daily_arr[:prior_n]
+                    # #region agent log
+                    if _agent_dbg_sample_bar(i):
+                        _agent_dbg(
+                            "H3",
+                            "intraday_discrete_runner.py:regime_cache_miss",
+                            "hmm_predict_input_size",
+                            {"daily_features_len": int(len(oos_clean)), "ts_norm": str(ts_norm)},
+                        )
+                    # #endregion
                     probs = hmm.predict_regime_proba(oos_clean)[-1]
                     regime_id = int(np.argmax(probs))
                     confidence = float(probs[regime_id])
@@ -191,21 +270,81 @@ def run_intraday_discrete_walk_forward(
             low_px = float(row["low"])
             close_px = float(row["close"])
 
-            fr_state = orchestrator.fast.update(resample_ohlcv(bar_slice, "5min"))
-            fast_regime_series.append({"timestamp": ts, "fast_regime": fr_state.active.value})
-
             if i % eval_every == 0:
+                # #region agent log
+                if _agent_dbg_sample_bar(i):
+                    _t_sig = _time_module.time()
+                # #endregion
                 signals = orchestrator.generate_signals(
                     symbol,
                     bar_slice,
                     regime_state=rs,
+                    bars_5m=bar_slice,
                     bar_index=i,
                     bar_timestamp=ts,
                     portfolio_equity=engine._equity(close_px),
                 )
+                fr_state = orchestrator.fast.state
+                # #region agent log
+                if _agent_dbg_sample_bar(i):
+                    _agent_dbg(
+                        "H2",
+                        "intraday_discrete_runner.py:generate_signals",
+                        "signal_eval_duration",
+                        {
+                            "bar_slice_len": int(len(bar_slice)),
+                            "signal_eval_s": round(_time_module.time() - _t_sig, 4),
+                            "signals_n": int(len(signals)),
+                        },
+                        run_id="post-fix",
+                    )
+                # #endregion
+            else:
+                fr_state = orchestrator.fast.update(bar_slice)
+            fast_regime_series.append({"timestamp": ts, "fast_regime": fr_state.active.value})
+
+            if i % eval_every == 0:
                 for sig in signals:
                     if sig.direction == Direction.LONG:
-                        engine.apply_signal(sig, bar_index=i, bar_time=ts)
+                        mark_px = close_px
+                        positions = [
+                            PositionState(
+                                symbol=str(pos.signal.symbol),
+                                market_value=float(pos.qty) * float(mark_px),
+                            )
+                            for pos in engine.positions.values()
+                        ]
+                        current_equity = float(engine._equity(mark_px))
+                        peak_equity = max(initial_capital, current_equity)
+                        if engine.equity_rows:
+                            peak_equity = max(
+                                peak_equity,
+                                float(max(row.get("equity", initial_capital) for row in engine.equity_rows)),
+                            )
+                        portfolio_state = PortfolioState(
+                            equity=current_equity,
+                            cash=float(engine.cash),
+                            buying_power=max(float(engine.cash), 0.0),
+                            positions=positions,
+                            peak_equity=peak_equity,
+                            daily_trades_count=int(len(engine.trades)),
+                            recent_signals=[],
+                        )
+                        decision = risk_manager.validate_signal(sig, portfolio_state)
+                        if not decision.approved:
+                            engine.reject_signal(
+                                reason="risk_manager",
+                                bar_index=i,
+                                signal=sig,
+                                bar_time=ts,
+                                details={"risk_reject_reason": decision.rejection_reason},
+                            )
+                            continue
+                        engine.apply_signal(
+                            decision.modified_signal or sig,
+                            bar_index=i,
+                            bar_time=ts,
+                        )
 
             engine.update_open_positions(
                 bar_index=i,
@@ -239,7 +378,12 @@ def run_intraday_discrete_walk_forward(
         "engine": "discrete",
         "strategy_mode": strategy_mode,
         "fast_regime_only": fast_regime_only,
+        "hmm_overlay_active": not fast_regime_only,
+        "same_bar_exit_policy": str(getattr(config.INTRADAY, "same_bar_exit_policy", "conservative")),
         "rejected_signals": len(engine.rejected_signals),
+        "rejected_by_reason": engine.rejected_by_reason(),
+        "same_bar_exits": int(engine.same_bar_exit_count),
+        "ambiguous_same_bar_exits": int(engine.ambiguous_same_bar_exit_count),
         "fast_regime_rows": len(fast_regime_series),
     }
     return eq_df, trades_df, regime_df, meta

@@ -7,13 +7,17 @@ from typing import List, Optional
 
 import pandas as pd
 
+import config
 from config import INTRADAY as INTRADAY_CFG
 from core.fast_regime import FastRegimeName
 from core.intraday_strategies.context import StrategyContext
 from core.intraday_strategies.indicators import adx as calc_adx
 from core.intraday_strategies.indicators import atr as calc_atr
 from core.intraday_strategies.indicators import col, ema, rolling_vwap_24h
-from core.intraday_strategies.metadata import build_intraday_metadata
+from core.intraday_strategies.metadata import (
+    build_intraday_metadata,
+    has_minimum_reward_after_fees,
+)
 from core.regime_strategies import Direction, Signal
 from ta.trend import MACD
 
@@ -91,6 +95,9 @@ class EMAMomentumStrategy:
         tp = px + float(self.cfg.tp_atr_mult) * atr_now
         edge = (tp - px) / px if px > 0 else 0.0
         fee_rt = context.fee_assumptions.round_trip_fee_pct
+        min_edge_mult = float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5))
+        if not has_minimum_reward_after_fees(px, tp, fee_rt, min_edge_mult):
+            return None
         ts = context.bar_timestamp or datetime.now(timezone.utc)
         if hasattr(ts, "to_pydatetime"):
             ts = ts.to_pydatetime()
@@ -120,5 +127,6 @@ class EMAMomentumStrategy:
                 timeframe="5m",
                 expected_edge_pct=edge,
                 estimated_round_trip_fee_pct=fee_rt,
+                cooldown_bars_after_stop=int(getattr(self.cfg, "cooldown_bars_after_stop", 6)),
             ),
         )

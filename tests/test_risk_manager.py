@@ -121,3 +121,19 @@ def test_crypto_rejects_short(monkeypatch):
     assert decision.approved is False
     assert "long-only" in (decision.rejection_reason or "").lower()
 
+
+def test_fee_edge_rejects_take_profit_too_close():
+    rm = RiskManager(notifier=MagicMock())
+    sig = _signal(
+        entry_price=100.0,
+        stop_loss=99.0,
+        take_profit=100.1,
+        metadata={
+            "expected_edge_pct": 0.02,
+            "estimated_round_trip_fee_pct": 0.005,
+        },
+    )
+    decision = rm.validate_signal(sig, _state())
+    assert decision.approved is False
+    assert "fee_edge" in (decision.rejection_reason or "")
+

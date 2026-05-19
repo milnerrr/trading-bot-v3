@@ -367,6 +367,7 @@ class VWAPMRConfig:
     atr_pause_mult: float = 2.0
     stop_atr_mult: float = 1.9
     position_size_pct: float = 0.03
+    cooldown_bars_after_stop: int = 12
 
 
 @dataclass
@@ -377,6 +378,7 @@ class EMAMomentumConfig:
     tp_atr_mult: float = 0.75
     bear_bounce_atr_mult: float = 1.0
     position_size_pct: float = 0.03
+    cooldown_bars_after_stop: int = 6
 
 
 @dataclass
@@ -386,6 +388,7 @@ class IntradayConfig:
     hmm_defensive_size_mult: float = 0.5
     hmm_min_confidence: float = 0.55
     cooldown_bars_after_stop: int = 12
+    same_bar_exit_policy: str = "conservative"
     vwap_mr: VWAPMRConfig = field(default_factory=VWAPMRConfig)
     ema_momentum: EMAMomentumConfig = field(default_factory=EMAMomentumConfig)
 

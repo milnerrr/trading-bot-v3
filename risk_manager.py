@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import config
+from core.intraday_strategies.metadata import has_minimum_reward_after_fees
 from notifier import Notifier
 
 logger = logging.getLogger(__name__)
@@ -441,7 +442,18 @@ class RiskManager:
         mult = float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5))
         if edge_f < fee_f * mult:
             return (
-                f"Expected edge {edge_f:.4%} below minimum "
+                f"fee_edge: expected edge {edge_f:.4%} below minimum "
+                f"{fee_f * mult:.4%} (fees×{mult:g})"
+            )
+        entry = getattr(signal_out, "entry_price", None)
+        tp = getattr(signal_out, "take_profit", None)
+        if entry is not None and tp is not None and not has_minimum_reward_after_fees(entry, tp, fee_f, mult):
+            try:
+                edge_from_tp = abs(float(tp) - float(entry)) / max(float(entry), 1e-9)
+            except (TypeError, ValueError):
+                edge_from_tp = 0.0
+            return (
+                f"fee_edge: take-profit edge {edge_from_tp:.4%} below minimum "
                 f"{fee_f * mult:.4%} (fees×{mult:g})"
             )
         return None
