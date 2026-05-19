@@ -86,6 +86,7 @@ class DiscreteBacktestEngine:
         self.equity_rows: List[Dict[str, Any]] = []
         self.same_bar_exit_count: int = 0
         self.ambiguous_same_bar_exit_count: int = 0
+        self.filled_entries: List[Dict[str, Any]] = []
 
     def _key(self, strategy_id: str, symbol: str) -> str:
         return f"{strategy_id}:{symbol}"
@@ -170,6 +171,13 @@ class DiscreteBacktestEngine:
             entry_bar_index=bar_index,
             entry_time=bar_time,
             metadata=dict(sig.metadata or {}),
+        )
+        self.filled_entries.append(
+            {
+                "timestamp": bar_time,
+                "strategy_id": sid,
+                "symbol": sym,
+            }
         )
         self.pending_entry = None
 
@@ -330,6 +338,33 @@ class DiscreteBacktestEngine:
 
     def rejected_signals_dataframe(self) -> pd.DataFrame:
         return pd.DataFrame(self.rejected_signals)
+
+    def filled_entries_by_strategy(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for row in self.filled_entries:
+            sid = str(row.get("strategy_id", "unknown"))
+            counts[sid] = int(counts.get(sid, 0)) + 1
+        return counts
+
+    def rejected_counts_by_strategy_reason(self) -> Dict[str, Dict[str, int]]:
+        out: Dict[str, Dict[str, int]] = {}
+        for row in self.rejected_signals:
+            sid = str(row.get("strategy_id", "unknown"))
+            reason = str(row.get("reason", "invalid_signal"))
+            if sid not in out:
+                out[sid] = {}
+            out[sid][reason] = int(out[sid].get(reason, 0)) + 1
+        return out
+
+    def trade_exit_counts_by_strategy(self) -> Dict[str, Dict[str, int]]:
+        out: Dict[str, Dict[str, int]] = {}
+        for trade in self.trades:
+            sid = str(trade.strategy_id)
+            if sid not in out:
+                out[sid] = {}
+            reason = str(trade.exit_reason)
+            out[sid][reason] = int(out[sid].get(reason, 0)) + 1
+        return out
 
     def _valid_long_signal(self, signal: Signal) -> bool:
         if getattr(signal, "direction", None) != Direction.LONG:

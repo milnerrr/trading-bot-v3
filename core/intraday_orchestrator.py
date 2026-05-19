@@ -33,13 +33,27 @@ class IntradayOrchestrator:
         fast_regime: Optional[FastRegimeClassifier] = None,
         use_hmm_overlay: bool = True,
         strategy_filter: str = "orchestrated",
+        enabled_strategies: Optional[Sequence[str]] = None,
+        strategy_diagnostics: Optional[object] = None,
     ) -> None:
         self.fast = fast_regime or FastRegimeClassifier()
         self.use_hmm_overlay = bool(use_hmm_overlay)
         self.strategy_filter = str(strategy_filter).lower()
+        self._strategy_diagnostics = strategy_diagnostics
+        if enabled_strategies is None:
+            enabled = getattr(INTRADAY_CFG, "enabled_strategies", ("ema_momentum", "vwap_mr"))
+        else:
+            enabled = enabled_strategies
+        self.enabled_strategies = {
+            str(s).strip().lower() for s in enabled if str(s).strip()
+        }
         self._vwap = VWAPMeanReversionStrategy()
         self._ema = EMAMomentumStrategy()
         self._cooldowns: Dict[str, CooldownState] = {}
+
+    @property
+    def strategy_diagnostics(self) -> Optional[object]:
+        return self._strategy_diagnostics
 
     def _eligible_ids(self, active_regime: str) -> List[str]:
         if self.strategy_filter not in ("orchestrated", "all"):
@@ -53,6 +67,16 @@ class IntradayOrchestrator:
         if self.strategy_filter == "all":
             return ["vwap_mr", "ema_momentum"]
         return []
+
+    def _is_strategy_enabled(self, strategy_id: str) -> bool:
+        sid = str(strategy_id).strip().lower()
+        if sid not in self.enabled_strategies:
+            return False
+        if sid == "vwap_mr":
+            return bool(getattr(self._vwap.cfg, "enabled", True))
+        if sid == "ema_momentum":
+            return bool(getattr(self._ema.cfg, "enabled", True))
+        return True
 
     def _apply_hmm_overlay(self, sig: Signal, regime_state: Optional[RegimeState]) -> Signal:
         if not self.use_hmm_overlay or regime_state is None:
@@ -114,7 +138,10 @@ class IntradayOrchestrator:
 
         out: List[Signal] = []
         for sid in self._eligible_ids(active):
+            if not self._is_strategy_enabled(sid):
+                continue
             sig: Optional[Signal] = None
+            ctx.extra["strategy_diagnostics"] = self._strategy_diagnostics
             if sid == "vwap_mr":
                 sig = self._vwap.evaluate(ctx)
             elif sid == "ema_momentum":

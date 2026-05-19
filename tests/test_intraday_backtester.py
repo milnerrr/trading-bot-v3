@@ -27,6 +27,7 @@ pytest.importorskip("hmmlearn")
 
 import config
 from backtest.backtester import AllocationBacktester
+from backtest.risk_rejection_log import RISK_REJECTION_LOG_COLUMNS
 
 
 @pytest.fixture(autouse=True)
@@ -363,6 +364,56 @@ def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
                     "risk_manager": 0,
                     "invalid_signal": 0,
                 },
+                "risk_rejected": {
+                    "fee_edge": 2,
+                    "position_size_zero": 0,
+                    "invalid_stop_loss": 0,
+                    "invalid_take_profit": 0,
+                    "take_profit_below_fee_floor": 0,
+                    "daily_halt": 0,
+                    "max_drawdown_halt": 0,
+                    "exposure_limit": 1,
+                    "trade_count_limit": 0,
+                    "confidence_too_low": 0,
+                    "unknown_risk_rejection": 0,
+                },
+                "risk_rejection_rows": [
+                    {
+                        "timestamp": pd.Timestamp("2026-01-01", tz="UTC"),
+                        "symbol": "BTC/USD",
+                        "strategy_id": "ema_momentum",
+                        "fast_regime": "trend",
+                        "hmm_state": "LOW_VOL",
+                        "rejection_code": "exposure_limit",
+                        "rejection_reason": "Portfolio max exposure breached",
+                        "entry_price": 100.0,
+                        "stop_loss": 98.0,
+                        "take_profit": 103.0,
+                        "position_size_pct": 0.25,
+                        "confidence": 0.81,
+                        "expected_edge_pct": 0.012,
+                        "estimated_round_trip_fee_pct": 0.005,
+                        "fee_edge_threshold_pct": 0.0075,
+                        "take_profit_edge_pct": 0.03,
+                        "portfolio_equity": 2000.0,
+                        "available_cash": 2000.0,
+                        "open_positions": 0,
+                        "proposed_notional": 8.0,
+                        "raw_qty": 0.00008,
+                        "rounded_qty": 0.00008,
+                        "min_qty": 0.0001,
+                        "crypto_min_notional_usd": 10.0,
+                        "min_trade_increment": 0.0001,
+                    }
+                ],
+                "strategy_diagnostics": {
+                    "ema_momentum": {
+                        "bars_checked": 10,
+                        "signal_emitted": 3,
+                        "risk_approved": 2,
+                        "executed": 1,
+                    }
+                },
             },
         )
 
@@ -393,3 +444,100 @@ def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
     meta = json.loads((Path(result.output_dir) / "run_metadata.json").read_text(encoding="utf-8"))
     assert meta["discrete_engine"]["rejected_signals"] == 3
     assert meta["discrete_engine"]["rejected_by_reason"]["fee_edge"] == 2
+    assert meta["discrete_engine"]["risk_rejected"]["exposure_limit"] == 1
+    assert "strategy_diagnostics" in meta
+    assert meta["strategy_diagnostics"]["ema_momentum"]["bars_checked"] == 10
+    assert "strategy_quality" in meta
+    csv_path = Path(result.output_dir) / "risk_rejection_log.csv"
+    assert csv_path.exists()
+    csv_df = pd.read_csv(csv_path)
+    assert list(csv_df.columns) == RISK_REJECTION_LOG_COLUMNS
+    assert len(csv_df) == 1
+    assert csv_df.iloc[0]["rejection_code"] == "exposure_limit"
+    assert float(csv_df.iloc[0]["crypto_min_notional_usd"]) == pytest.approx(10.0)
+    assert float(csv_df.iloc[0]["min_qty"]) == pytest.approx(0.0001)
+    attrib_csv = Path(result.output_dir) / "strategy_filter_attribution.csv"
+    assert attrib_csv.exists()
+    attrib = pd.read_csv(attrib_csv)
+    assert list(attrib.columns) == [
+        "strategy_id",
+        "filter_name",
+        "count",
+        "prior_count",
+        "pass_rate_from_prior",
+        "pass_rate_from_bars",
+    ]
+
+
+def test_discrete_run_writes_header_only_risk_rejection_log_when_empty(monkeypatch, tmp_path):
+    def _fake_runner(**_kwargs):
+        eq = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp("2026-01-01", tz="UTC")],
+                "symbol": ["BTC/USD"],
+                "equity": [2000.0],
+                "cash": [2000.0],
+                "close": [100.0],
+                "shares": [0.0],
+                "open_positions": [0],
+                "bar_index": [0],
+            }
+        )
+        return (
+            eq,
+            pd.DataFrame(),
+            pd.DataFrame(),
+            {
+                "engine": "discrete",
+                "rejected_signals": 0,
+                "rejected_by_reason": {
+                    "fee_edge": 0,
+                    "existing_position": 0,
+                    "cooldown": 0,
+                    "regime_filter": 0,
+                    "risk_manager": 0,
+                    "invalid_signal": 0,
+                },
+                "risk_rejected": {
+                    "fee_edge": 0,
+                    "position_size_zero": 0,
+                    "invalid_stop_loss": 0,
+                    "invalid_take_profit": 0,
+                    "take_profit_below_fee_floor": 0,
+                    "daily_halt": 0,
+                    "max_drawdown_halt": 0,
+                    "exposure_limit": 0,
+                    "trade_count_limit": 0,
+                    "confidence_too_low": 0,
+                    "unknown_risk_rejection": 0,
+                },
+                "risk_rejection_rows": [],
+            },
+        )
+
+    monkeypatch.setattr(
+        "backtest.intraday_discrete_runner.run_intraday_discrete_walk_forward",
+        _fake_runner,
+    )
+    monkeypatch.chdir(tmp_path)
+    bt = AllocationBacktester(
+        initial_capital=2000.0,
+        signal_timeframe="5Min",
+        intraday_strategy="orchestrated",
+        train_window=10,
+        test_window=5,
+        step_size=5,
+    )
+    bars = _synth_daily(days=30, base_price=100.0)
+    intraday = _synth_intraday_5m(days=5, bars_per_day=5, base_price=100.0)
+    result = bt.run(
+        symbol="BTC/USD",
+        start=datetime(2026, 1, 1),
+        end=datetime(2026, 1, 31),
+        compare=False,
+        provided_bars=bars,
+        provided_intraday_bars=intraday,
+    )
+    csv_df = pd.read_csv(Path(result.output_dir) / "risk_rejection_log.csv")
+    assert list(csv_df.columns) == RISK_REJECTION_LOG_COLUMNS
+    assert csv_df.empty

@@ -1,24 +1,75 @@
 {
-  "regime": "UNKNOWN",
-  "probability": 0.0,
-  "stability_bars": 0,
+  "regime": "WEAK_BULL",
+  "probability": 1.0,
+  "stability_bars": 1275,
+  "flicker_change_count": 0,
   "flicker_rate": 0.0,
   "flicker_window": 20,
-  "equity": 2000.0,
+  "equity": 100825.71,
   "daily_pnl": 0.0,
   "daily_pnl_pct": 0.0,
-  "allocation_pct": 0.0,
-  "leverage": 0.0,
-  "positions": [],
-  "recent_signals": [],
+  "allocation_pct": 0.734333510618848,
+  "leverage": 0.734333510618848,
+  "positions": [
+    {
+      "symbol": "BTCUSD",
+      "side": "long",
+      "price": 79437.9,
+      "pnl_pct": 0.000225350543537379,
+      "stop": 0.0,
+      "holding": "0h"
+    }
+  ],
+  "recent_signals": [
+    {
+      "time": "04:54",
+      "timestamp": "2026-05-14 04:54:01.513641+00:00",
+      "symbol": "BTC/USD",
+      "direction": "LONG",
+      "action": "filled",
+      "regime": "WEAK_BULL"
+    },
+    {
+      "time": "04:52",
+      "timestamp": "2026-05-14 04:52:01.492648+00:00",
+      "symbol": "BTC/USD",
+      "direction": "LONG",
+      "action": "filled",
+      "regime": "WEAK_BULL"
+    },
+    {
+      "time": "04:50",
+      "timestamp": "2026-05-14 04:50:01.421111+00:00",
+      "symbol": "BTC/USD",
+      "direction": "LONG",
+      "action": "filled",
+      "regime": "WEAK_BULL"
+    },
+    {
+      "time": "04:48",
+      "timestamp": "2026-05-14 04:48:01.607267+00:00",
+      "symbol": "BTC/USD",
+      "direction": "LONG",
+      "action": "filled",
+      "regime": "WEAK_BULL"
+    },
+    {
+      "time": "04:46",
+      "timestamp": "2026-05-14 04:46:01.536134+00:00",
+      "symbol": "BTC/USD",
+      "direction": "LONG",
+      "action": "filled",
+      "regime": "WEAK_BULL"
+    }
+  ],
   "daily_dd": -0.0,
   "daily_dd_limit": 0.03,
-  "peak_dd": 0.0,
+  "peak_dd": 0.001522389112080597,
   "peak_dd_limit": 0.1,
   "data_ok": true,
   "api_ok": true,
-  "api_latency_ms": 231.47949995473027,
-  "hmm_last_trained": "loaded",
+  "api_latency_ms": 232.29479099995842,
+  "hmm_last_trained": "2026-05-14T02:29:53Z",
   "mode": "PAPER",
-  "updated_at": "2026-05-09T08:55:41.426642"
+  "updated_at": "2026-05-14T05:09:01.549637"
 }

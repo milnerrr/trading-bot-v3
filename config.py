@@ -361,30 +361,98 @@ STRATEGY = StrategyConfig()
 # === Intraday crypto strategies ==============================================
 @dataclass
 class VWAPMRConfig:
+    enabled: bool = True
     z_window: int = 20
-    z_entry: float = -2.0
+    zscore_entry: float = -2.0
+    zscore_exit: float = -0.5
     adx_max: float = 20.0
-    atr_pause_mult: float = 2.0
-    stop_atr_mult: float = 1.9
+    atr_pause_multiple: float = 2.0
+    atr_stop_multiple: float = 2.0
+    tp_mode: str = "vwap"
+    fixed_tp_atr_multiple: float = 1.0
+    allow_bear_bounce: bool = True
     position_size_pct: float = 0.03
     cooldown_bars_after_stop: int = 12
+
+    @property
+    def z_entry(self) -> float:
+        return float(self.zscore_entry)
+
+    @z_entry.setter
+    def z_entry(self, value: float) -> None:
+        self.zscore_entry = float(value)
+
+    @property
+    def atr_pause_mult(self) -> float:
+        return float(self.atr_pause_multiple)
+
+    @atr_pause_mult.setter
+    def atr_pause_mult(self, value: float) -> None:
+        self.atr_pause_multiple = float(value)
+
+    @property
+    def stop_atr_mult(self) -> float:
+        return float(self.atr_stop_multiple)
+
+    @stop_atr_mult.setter
+    def stop_atr_mult(self, value: float) -> None:
+        self.atr_stop_multiple = float(value)
 
 
 @dataclass
 class EMAMomentumConfig:
+    enabled: bool = True
+    ema_fast: int = 9
+    ema_slow: int = 21
+    ema_trend: int = 50
     adx_min: float = 25.0
-    volume_mult: float = 1.5
-    stop_atr_mult: float = 1.0
-    tp_atr_mult: float = 0.75
-    bear_bounce_atr_mult: float = 1.0
+    volume_multiple: float = 1.5
+    volume_lookback: int = 5
+    atr_stop_multiple: float = 1.0
+    atr_tp_multiple: float = 1.0
+    bear_bounce_atr_multiple: float = 1.0
+    allow_bear_bounce: bool = True
     position_size_pct: float = 0.03
     cooldown_bars_after_stop: int = 6
+
+    @property
+    def volume_mult(self) -> float:
+        return float(self.volume_multiple)
+
+    @volume_mult.setter
+    def volume_mult(self, value: float) -> None:
+        self.volume_multiple = float(value)
+
+    @property
+    def stop_atr_mult(self) -> float:
+        return float(self.atr_stop_multiple)
+
+    @stop_atr_mult.setter
+    def stop_atr_mult(self, value: float) -> None:
+        self.atr_stop_multiple = float(value)
+
+    @property
+    def tp_atr_mult(self) -> float:
+        return float(self.atr_tp_multiple)
+
+    @tp_atr_mult.setter
+    def tp_atr_mult(self, value: float) -> None:
+        self.atr_tp_multiple = float(value)
+
+    @property
+    def bear_bounce_atr_mult(self) -> float:
+        return float(self.bear_bounce_atr_multiple)
+
+    @bear_bounce_atr_mult.setter
+    def bear_bounce_atr_mult(self, value: float) -> None:
+        self.bear_bounce_atr_multiple = float(value)
 
 
 @dataclass
 class IntradayConfig:
     use_intraday_orchestrator: bool = False
     default_strategy_mode: str = "orchestrated"
+    enabled_strategies: Tuple[str, ...] = ("ema_momentum", "vwap_mr")
     hmm_defensive_size_mult: float = 0.5
     hmm_min_confidence: float = 0.55
     cooldown_bars_after_stop: int = 12
@@ -433,7 +501,14 @@ class RiskConfig:
     consecutive_loss_limit: int = 3
     consecutive_loss_cooldown_minutes: int = 30
     fractional_shares: bool = True
-    fractional_min_qty: float = 0.001
+    fractional_min_qty: float = 0.0001
+    crypto_min_notional_usd: float = 10.0
+    crypto_qty_precision: int = 9
+    crypto_min_trade_increment_by_symbol: Dict[str, float] = field(
+        default_factory=lambda: {
+            "BTC/USD": 0.0001,
+        }
+    )
     min_expected_edge_vs_fees: float = 1.5
     use_rolling_24h_daily_halt: bool = True
     crypto_daily_loss_window_hours: int = 24

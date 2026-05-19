@@ -1,0 +1,61 @@
+"""Tests for backtest CLI intraday tuning overrides."""
+
+from __future__ import annotations
+
+import argparse
+
+import config
+from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg
+
+
+def _args(**overrides) -> argparse.Namespace:
+    base = {
+        "vwap_zscore_entry": None,
+        "vwap_adx_max": None,
+        "vwap_atr_stop_multiple": None,
+        "vwap_atr_pause_multiple": None,
+        "vwap_tp_mode": None,
+        "vwap_fixed_tp_atr_multiple": None,
+        "vwap_cooldown_bars": None,
+        "ema_adx_min": None,
+        "ema_volume_multiple": None,
+        "ema_atr_stop_multiple": None,
+        "ema_atr_tp_multiple": None,
+        "ema_cooldown_bars": None,
+        "enabled_strategies": None,
+    }
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+def test_apply_intraday_cli_overrides_updates_strategy_config():
+    args = _args(
+        vwap_zscore_entry=-2.5,
+        vwap_adx_max=18.0,
+        vwap_tp_mode="fixed_atr",
+        vwap_fixed_tp_atr_multiple=1.25,
+        ema_adx_min=20.0,
+        ema_volume_multiple=1.25,
+        ema_atr_stop_multiple=1.25,
+        ema_atr_tp_multiple=1.5,
+        enabled_strategies="ema_momentum",
+    )
+    apply_intraday_cli_overrides(args)
+    assert config.INTRADAY.vwap_mr.zscore_entry == -2.5
+    assert config.INTRADAY.vwap_mr.adx_max == 18.0
+    assert config.INTRADAY.vwap_mr.tp_mode == "fixed_atr"
+    assert config.INTRADAY.vwap_mr.fixed_tp_atr_multiple == 1.25
+    assert config.INTRADAY.ema_momentum.adx_min == 20.0
+    assert config.INTRADAY.ema_momentum.volume_multiple == 1.25
+    assert config.INTRADAY.ema_momentum.atr_stop_multiple == 1.25
+    assert config.INTRADAY.ema_momentum.atr_tp_multiple == 1.5
+    assert config.INTRADAY.enabled_strategies == ("ema_momentum",)
+
+
+def test_parse_enabled_strategies_arg_rejects_invalid_strategy():
+    try:
+        parse_enabled_strategies_arg("ema_momentum,invalid")
+    except ValueError as exc:
+        assert "invalid" in str(exc)
+    else:
+        raise AssertionError("expected ValueError for unsupported enabled strategy")

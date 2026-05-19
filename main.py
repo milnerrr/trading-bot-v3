@@ -56,6 +56,49 @@ logger = logging.getLogger(__name__)
 assessment_logger = logging.getLogger("bot.assessment")
 
 
+def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
+    if raw is None:
+        return None
+    out = [s.strip().lower() for s in str(raw).split(",") if s.strip()]
+    valid = {"ema_momentum", "vwap_mr"}
+    bad = [s for s in out if s not in valid]
+    if bad:
+        raise ValueError(f"Unsupported strategy id(s) in --enabled-strategies: {', '.join(bad)}")
+    return out
+
+
+def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
+    if args.vwap_zscore_entry is not None:
+        config.INTRADAY.vwap_mr.zscore_entry = float(args.vwap_zscore_entry)
+    if args.vwap_adx_max is not None:
+        config.INTRADAY.vwap_mr.adx_max = float(args.vwap_adx_max)
+    if args.vwap_atr_stop_multiple is not None:
+        config.INTRADAY.vwap_mr.atr_stop_multiple = float(args.vwap_atr_stop_multiple)
+    if args.vwap_atr_pause_multiple is not None:
+        config.INTRADAY.vwap_mr.atr_pause_multiple = float(args.vwap_atr_pause_multiple)
+    if args.vwap_tp_mode is not None:
+        config.INTRADAY.vwap_mr.tp_mode = str(args.vwap_tp_mode).strip().lower()
+    if args.vwap_fixed_tp_atr_multiple is not None:
+        config.INTRADAY.vwap_mr.fixed_tp_atr_multiple = float(args.vwap_fixed_tp_atr_multiple)
+    if args.vwap_cooldown_bars is not None:
+        config.INTRADAY.vwap_mr.cooldown_bars_after_stop = int(args.vwap_cooldown_bars)
+
+    if args.ema_adx_min is not None:
+        config.INTRADAY.ema_momentum.adx_min = float(args.ema_adx_min)
+    if args.ema_volume_multiple is not None:
+        config.INTRADAY.ema_momentum.volume_multiple = float(args.ema_volume_multiple)
+    if args.ema_atr_stop_multiple is not None:
+        config.INTRADAY.ema_momentum.atr_stop_multiple = float(args.ema_atr_stop_multiple)
+    if args.ema_atr_tp_multiple is not None:
+        config.INTRADAY.ema_momentum.atr_tp_multiple = float(args.ema_atr_tp_multiple)
+    if args.ema_cooldown_bars is not None:
+        config.INTRADAY.ema_momentum.cooldown_bars_after_stop = int(args.ema_cooldown_bars)
+
+    enabled = parse_enabled_strategies_arg(args.enabled_strategies)
+    if enabled is not None:
+        config.INTRADAY.enabled_strategies = tuple(enabled)
+
+
 def _utc_datetime_index(idx: Any) -> pd.DatetimeIndex:
     """Coerce a bar index to UTC-aware timestamps (Alpaca historical bars are often tz-naive)."""
     if isinstance(idx, pd.Timestamp):
@@ -1160,6 +1203,23 @@ def _run_backtest_cli(argv: list[str]) -> None:
         default=None,
         help="Intraday signal bar width for discrete backtest.",
     )
+    parser.add_argument("--vwap-zscore-entry", type=float, default=None)
+    parser.add_argument("--vwap-adx-max", type=float, default=None)
+    parser.add_argument("--vwap-atr-stop-multiple", type=float, default=None)
+    parser.add_argument("--vwap-atr-pause-multiple", type=float, default=None)
+    parser.add_argument("--vwap-tp-mode", choices=["vwap", "half_vwap", "fixed_atr"], default=None)
+    parser.add_argument("--vwap-fixed-tp-atr-multiple", type=float, default=None)
+    parser.add_argument("--vwap-cooldown-bars", type=int, default=None)
+    parser.add_argument("--ema-adx-min", type=float, default=None)
+    parser.add_argument("--ema-volume-multiple", type=float, default=None)
+    parser.add_argument("--ema-atr-stop-multiple", type=float, default=None)
+    parser.add_argument("--ema-atr-tp-multiple", type=float, default=None)
+    parser.add_argument("--ema-cooldown-bars", type=int, default=None)
+    parser.add_argument(
+        "--enabled-strategies",
+        default=None,
+        help="Comma-separated strategy ids for orchestrated runs (ema_momentum,vwap_mr).",
+    )
     args = parser.parse_args(argv)
 
     # Asset-market override (re-import config so the crypto preset re-applies).
@@ -1174,6 +1234,7 @@ def _run_backtest_cli(argv: list[str]) -> None:
         config.EXECUTION.take_profit_mode = args.tp_mode
     if args.tp_rr_multiple is not None:
         config.EXECUTION.take_profit_rr_multiple = float(args.tp_rr_multiple)
+    apply_intraday_cli_overrides(args)
 
     from backtest.backtester import AllocationBacktester, print_backtest_header
     from backtest.stress_test import StressTester

@@ -60,5 +60,5 @@ class StrategyContext:
     cooldown: Optional[CooldownState] = None
     bar_index: int = 0
     bar_timestamp: Optional[Any] = None
-  # Extra keys for orchestrator (not part of minimal contract)
+    # Extra keys for orchestrator (not part of minimal contract)
     extra: Dict[str, Any] = field(default_factory=dict)

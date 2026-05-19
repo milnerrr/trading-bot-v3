@@ -60,6 +60,8 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for minimal envs
 
 import config
 from backtest.bar_cache import BarCache, BarCacheKey
+from backtest.risk_rejection_log import write_risk_rejection_log_csv
+from backtest.strategy_diagnostics import write_strategy_filter_attribution_csv
 from core.regime_strategies import StrategyOrchestrator, allocation_delta_exceeds_rebalance
 from crypto_bars import get_crypto_bars
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
@@ -1060,7 +1062,9 @@ class AllocationBacktester:
                         }
                     )
                     continue
-                bar_history = intraday_bars.iloc[:bar_history_len]
+                # Match live bar_history retention (main.py tail(5000)).
+                bar_start = max(0, bar_history_len - 5000)
+                bar_history = intraday_bars.iloc[bar_start:bar_history_len]
 
                 rs = self._safe_state(regime_id, confidence, probs, regime_name=regime_name)
                 signals = orchestrator.generate_signals(
@@ -1196,6 +1200,7 @@ class AllocationBacktester:
         misclassification_noise_pct: float = 0.0,
     ) -> BacktestRunResult:
         is_intraday = str(self.signal_timeframe).lower().startswith("5") or "min" in str(self.signal_timeframe).lower()
+        risk_rejection_rows: List[Dict[str, Any]] = []
         if config.is_crypto_market() and is_intraday and int(self.validation_window_days) == 0:
             sug = int(getattr(config.BACKTEST, "crypto_suggested_validation_window_days", 14) or 14)
             logger.info(
@@ -1282,7 +1287,9 @@ class AllocationBacktester:
                     replay_start=effective_replay_start,
                     random_seed=random_seed,
                 )
-                self._last_discrete_meta = discrete_meta
+                cleaned_discrete_meta = dict(discrete_meta or {})
+                risk_rejection_rows = list(cleaned_discrete_meta.pop("risk_rejection_rows", []) or [])
+                self._last_discrete_meta = cleaned_discrete_meta
             else:
                 eq_df, trades_df, regime_df = self._run_walk_forward_intraday(
                     symbol=symbol,
@@ -1344,6 +1351,8 @@ class AllocationBacktester:
         (trades_df if not trades_df.empty else pd.DataFrame(columns=["timestamp"])).to_csv(out_dir / "trade_log.csv", index=False)
         regime_df.to_csv(out_dir / "regime_history.csv", index=False)
         benchmark_df.to_csv(out_dir / "benchmark_comparison.csv", index=False)
+        if self.intraday_strategy:
+            write_risk_rejection_log_csv(out_dir, risk_rejection_rows)
 
         # Capture timeframe metadata so consumers can tell which path produced
         # the run (daily-only vs. live-parity intraday + daily HMM).
@@ -1395,6 +1404,7 @@ class AllocationBacktester:
                 if is_intraday else None
             ),
             "intraday_strategy": self.intraday_strategy or None,
+            "enabled_strategies": list(getattr(config.INTRADAY, "enabled_strategies", ())),
             "fast_regime_only": bool(self.fast_regime_only),
             "discrete_engine": getattr(self, "_last_discrete_meta", None),
             "cache": {
@@ -1417,6 +1427,35 @@ class AllocationBacktester:
             "n_equity_rows": int(len(eq_df)),
             "n_trades": int(len(trades_df)),
         }
+        if self.intraday_strategy and isinstance(run_meta.get("discrete_engine"), dict):
+            strategy_diag = dict(run_meta["discrete_engine"].get("strategy_diagnostics") or {})
+            run_meta["strategy_diagnostics"] = strategy_diag
+            write_strategy_filter_attribution_csv(str(out_dir), strategy_diag)
+            gross_pnl = float(trades_df.get("gross_pnl", pd.Series(dtype=float)).sum()) if not trades_df.empty else 0.0
+            fees = float(trades_df.get("fees", pd.Series(dtype=float)).sum()) if not trades_df.empty else 0.0
+            net_pnl = float(trades_df.get("net_pnl", pd.Series(dtype=float)).sum()) if not trades_df.empty else 0.0
+            if "net_pnl" in trades_df.columns and not trades_df.empty:
+                winners = trades_df[trades_df["net_pnl"] > 0]
+                losers = trades_df[trades_df["net_pnl"] < 0]
+            else:
+                winners = pd.DataFrame()
+                losers = pd.DataFrame()
+            avg_trade_net = net_pnl / float(len(trades_df)) if len(trades_df) else 0.0
+            run_meta["strategy_quality"] = {
+                "gross_pnl": gross_pnl,
+                "fees": fees,
+                "net_pnl": net_pnl,
+                "trade_count": int(len(trades_df)),
+                "net_win_rate": float((trades_df["net_pnl"] > 0).mean()) if "net_pnl" in trades_df.columns and len(trades_df) else 0.0,
+                "profit_factor": float(metrics.get("profit_factor", 0.0)),
+                "average_trade_net": avg_trade_net,
+                "average_winner": float(winners["net_pnl"].mean()) if not winners.empty else 0.0,
+                "average_loser": float(losers["net_pnl"].mean()) if not losers.empty else 0.0,
+                "stop_count": int((trades_df.get("exit_reason") == "stop").sum()) if "exit_reason" in trades_df.columns else 0,
+                "take_profit_count": int((trades_df.get("exit_reason") == "take_profit").sum()) if "exit_reason" in trades_df.columns else 0,
+                "same_bar_exits": int(run_meta["discrete_engine"].get("same_bar_exits", 0)),
+                "max_drawdown": float(metrics.get("max_drawdown_pct", 0.0)) / 100.0,
+            }
         (out_dir / "run_metadata.json").write_text(json.dumps(run_meta, indent=2))
 
         print_performance_report(

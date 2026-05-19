@@ -12,11 +12,18 @@ import pandas as pd
 
 import config
 from backtest.discrete_engine import DiscreteBacktestEngine
+from backtest.strategy_diagnostics import StrategyDiagnostics
 from core.intraday_orchestrator import IntradayOrchestrator
 from core.regime_strategies import Direction
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from hmm_engine import VolatilityHmmEngine
-from risk_manager import PortfolioState, PositionState, RiskManager
+from risk_manager import (
+    REQUIRED_RISK_REJECTION_CODES,
+    RISK_REJECT_UNKNOWN,
+    PortfolioState,
+    PositionState,
+    RiskManager,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +68,59 @@ def _safe_state(regime_id: int, confidence: float, probs: np.ndarray, regime_nam
         state_probabilities=probs.copy(),
         is_confirmed=True,
     )
+
+
+def _required_risk_rejected_counts() -> Dict[str, int]:
+    return {str(code): 0 for code in REQUIRED_RISK_REJECTION_CODES}
+
+
+def _aggregate_risk_rejected(rows: List[Dict[str, Any]]) -> Dict[str, int]:
+    counts = _required_risk_rejected_counts()
+    for row in rows:
+        if str(row.get("reason")) != "risk_manager":
+            continue
+        code = str(row.get("risk_reject_code") or RISK_REJECT_UNKNOWN)
+        if code not in counts:
+            counts[code] = 0
+        counts[code] = int(counts[code]) + 1
+    return counts
+
+
+def _build_risk_rejection_log_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("reason")) != "risk_manager":
+            continue
+        out.append(
+            {
+                "timestamp": row.get("timestamp"),
+                "symbol": row.get("symbol"),
+                "strategy_id": row.get("strategy_id"),
+                "fast_regime": row.get("fast_regime"),
+                "hmm_state": row.get("hmm_state"),
+                "rejection_code": row.get("risk_reject_code") or RISK_REJECT_UNKNOWN,
+                "rejection_reason": row.get("risk_reject_reason"),
+                "entry_price": row.get("entry_price"),
+                "stop_loss": row.get("stop_loss"),
+                "take_profit": row.get("take_profit"),
+                "position_size_pct": row.get("position_size_pct"),
+                "confidence": row.get("confidence"),
+                "expected_edge_pct": row.get("expected_edge_pct"),
+                "estimated_round_trip_fee_pct": row.get("estimated_round_trip_fee_pct"),
+                "fee_edge_threshold_pct": row.get("fee_edge_threshold_pct"),
+                "take_profit_edge_pct": row.get("take_profit_edge_pct"),
+                "portfolio_equity": row.get("portfolio_equity"),
+                "available_cash": row.get("available_cash"),
+                "open_positions": row.get("open_positions"),
+                "proposed_notional": row.get("proposed_notional"),
+                "raw_qty": row.get("raw_qty"),
+                "rounded_qty": row.get("rounded_qty"),
+                "min_qty": row.get("min_qty"),
+                "crypto_min_notional_usd": row.get("crypto_min_notional_usd"),
+                "min_trade_increment": row.get("min_trade_increment"),
+            }
+        )
+    return out
 
 
 def run_intraday_discrete_walk_forward(
@@ -125,7 +185,11 @@ def run_intraday_discrete_walk_forward(
     orchestrator = IntradayOrchestrator(
         use_hmm_overlay=not fast_regime_only,
         strategy_filter=strategy_mode,
+        enabled_strategies=getattr(config.INTRADAY, "enabled_strategies", ("ema_momentum", "vwap_mr")),
+        strategy_diagnostics=StrategyDiagnostics(),
     )
+    strategy_diagnostics = orchestrator.strategy_diagnostics
+    risk_approved_counts: Dict[str, int] = {}
 
     regimes: List[Dict[str, Any]] = []
     fast_regime_series: List[Dict[str, Any]] = []
@@ -337,9 +401,30 @@ def run_intraday_discrete_walk_forward(
                                 bar_index=i,
                                 signal=sig,
                                 bar_time=ts,
-                                details={"risk_reject_reason": decision.rejection_reason},
+                                details={
+                                    "risk_reject_reason": decision.rejection_reason,
+                                    "risk_reject_code": decision.rejection_code or RISK_REJECT_UNKNOWN,
+                                    "fast_regime": fr_state.active.value,
+                                    "hmm_state": dr["regime_name"],
+                                    "stop_loss": getattr(sig, "stop_loss", None),
+                                    "position_size_pct": getattr(sig, "position_size_pct", None),
+                                    "confidence": dr["confidence"],
+                                    "take_profit_edge_pct": (
+                                        abs(float(getattr(sig, "take_profit")) - float(getattr(sig, "entry_price")))
+                                        / max(float(getattr(sig, "entry_price")), 1e-9)
+                                        if getattr(sig, "take_profit", None) not in (None, "", 0, 0.0)
+                                        and getattr(sig, "entry_price", None) not in (None, "", 0, 0.0)
+                                        else None
+                                    ),
+                                    "portfolio_equity": current_equity,
+                                    "available_cash": float(engine.cash),
+                                    "open_positions": len(engine.positions),
+                                    **dict(decision.rejection_details or {}),
+                                },
                             )
                             continue
+                        sid = str(getattr(sig, "strategy_name", "unknown"))
+                        risk_approved_counts[sid] = int(risk_approved_counts.get(sid, 0)) + 1
                         engine.apply_signal(
                             decision.modified_signal or sig,
                             bar_index=i,
@@ -374,6 +459,35 @@ def run_intraday_discrete_walk_forward(
         raise ValueError("No equity rows from discrete intraday backtest.")
     trades_df = engine.trades_dataframe()
     regime_df = pd.DataFrame(regimes).drop_duplicates("timestamp", keep="last") if regimes else pd.DataFrame()
+    strategy_diag_snapshot = strategy_diagnostics.snapshot() if strategy_diagnostics is not None else {}
+    for sid, count in risk_approved_counts.items():
+        strategy_diag_snapshot.setdefault(sid, {})
+        strategy_diag_snapshot[sid]["risk_approved"] = int(
+            strategy_diag_snapshot[sid].get("risk_approved", 0)
+        ) + int(count)
+    for sid, count in engine.filled_entries_by_strategy().items():
+        strategy_diag_snapshot.setdefault(sid, {})
+        strategy_diag_snapshot[sid]["executed"] = int(
+            strategy_diag_snapshot[sid].get("executed", 0)
+        ) + int(count)
+    for sid, counts in engine.rejected_counts_by_strategy_reason().items():
+        strategy_diag_snapshot.setdefault(sid, {})
+        if "cooldown" in counts:
+            strategy_diag_snapshot[sid]["cooldown_blocked"] = int(
+                strategy_diag_snapshot[sid].get("cooldown_blocked", 0)
+            ) + int(counts.get("cooldown", 0))
+        if "existing_position" in counts:
+            strategy_diag_snapshot[sid]["existing_position_blocked"] = int(
+                strategy_diag_snapshot[sid].get("existing_position_blocked", 0)
+            ) + int(counts.get("existing_position", 0))
+    for sid, counts in engine.trade_exit_counts_by_strategy().items():
+        strategy_diag_snapshot.setdefault(sid, {})
+        strategy_diag_snapshot[sid]["stopped_out"] = int(
+            strategy_diag_snapshot[sid].get("stopped_out", 0)
+        ) + int(counts.get("stop", 0) + counts.get("ambiguous_stop_first", 0))
+        strategy_diag_snapshot[sid]["take_profit_hit"] = int(
+            strategy_diag_snapshot[sid].get("take_profit_hit", 0)
+        ) + int(counts.get("take_profit", 0))
     meta = {
         "engine": "discrete",
         "strategy_mode": strategy_mode,
@@ -382,8 +496,11 @@ def run_intraday_discrete_walk_forward(
         "same_bar_exit_policy": str(getattr(config.INTRADAY, "same_bar_exit_policy", "conservative")),
         "rejected_signals": len(engine.rejected_signals),
         "rejected_by_reason": engine.rejected_by_reason(),
+        "risk_rejected": _aggregate_risk_rejected(engine.rejected_signals),
+        "risk_rejection_rows": _build_risk_rejection_log_rows(engine.rejected_signals),
         "same_bar_exits": int(engine.same_bar_exit_count),
         "ambiguous_same_bar_exits": int(engine.ambiguous_same_bar_exit_count),
         "fast_regime_rows": len(fast_regime_series),
+        "strategy_diagnostics": strategy_diag_snapshot,
     }
     return eq_df, trades_df, regime_df, meta

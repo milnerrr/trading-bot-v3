@@ -21,6 +21,7 @@ from alpaca.trading.requests import (
 
 import config
 from broker.alpaca_client import AlpacaClient
+from core.order_constraints import get_crypto_min_qty, round_crypto_qty
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,35 @@ class BrokerOrderExecutor:
             logger.error("submit_order rejected: %s", exc)
             return ExecutionResult(False, trade_id, reason=str(exc), status="rejected")
         entry_price = float(getattr(signal, "entry_price"))
+        if config.is_crypto_market():
+            qty_precision = int(getattr(config.RISK, "crypto_qty_precision", 9))
+            qty = round_crypto_qty(qty, qty_precision)
+            min_qty, min_notional_usd, _min_trade_increment = get_crypto_min_qty(symbol, entry_price, config)
+            if qty <= 0.0:
+                return ExecutionResult(
+                    False,
+                    trade_id,
+                    reason="Quantity rounded to zero after precision",
+                    status="rejected",
+                )
+            if float(qty) < float(min_qty):
+                return ExecutionResult(
+                    False,
+                    trade_id,
+                    reason=f"Position below crypto min quantity ({qty:.9f} < {min_qty:.9f})",
+                    status="rejected",
+                )
+            notional_raw = getattr(signal, "notional", None)
+            if notional_raw is not None and float(notional_raw) < float(min_notional_usd):
+                return ExecutionResult(
+                    False,
+                    trade_id,
+                    reason=(
+                        "Proposed notional below crypto minimum "
+                        f"(${float(notional_raw):.2f} < ${float(min_notional_usd):.2f})"
+                    ),
+                    status="rejected",
+                )
         if qty <= 0:
             return ExecutionResult(False, trade_id, reason="Invalid quantity", status="rejected")
 
@@ -253,9 +283,10 @@ class BrokerOrderExecutor:
                 client_order_id=client_order_id,
             )
         else:
+            qty_precision = int(getattr(config.RISK, "crypto_qty_precision", 9))
             req = MarketOrderRequest(
                 symbol=symbol,
-                qty=round(float(qty), 9),
+                qty=round_crypto_qty(float(qty), qty_precision),
                 side=side,
                 type=OrderType.MARKET,
                 time_in_force=_tif_entry_market(),
@@ -832,8 +863,11 @@ class BrokerOrderExecutor:
         if notional_raw is not None:
             entry = float(getattr(signal, "entry_price", 0.0) or 0.0)
             if entry > 0:
-                # 9 dp matches Alpaca's fractional precision.
-                return round(float(notional_raw) / entry, 9)
+                # Floor to configured precision to avoid exceeding risk via rounding up.
+                qty_precision = int(getattr(config.RISK, "crypto_qty_precision", 9))
+                if config.is_crypto_market():
+                    return round_crypto_qty(float(notional_raw) / entry, qty_precision)
+                return round(float(notional_raw) / entry, qty_precision)
         raise ValueError("Signal missing qty/shares/notional")
 
     @staticmethod

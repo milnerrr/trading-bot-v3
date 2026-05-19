@@ -41,9 +41,12 @@ class EMAMomentumStrategy:
         vwap = rolling_vwap_24h(df1h)
         px = float(c.iloc[-1])
         vwap_now = float(vwap.iloc[-1])
-        return px < vwap_now - float(self.cfg.bear_bounce_atr_mult) * atr_now
+        return px < vwap_now - float(self.cfg.bear_bounce_atr_multiple) * atr_now
 
     def evaluate(self, context: StrategyContext) -> Optional[Signal]:
+        diag = context.extra.get("strategy_diagnostics")
+        if diag is not None:
+            diag.inc(self.strategy_id, "bars_checked")
         df = context.bars_5m
         if df is None or len(df) < 55:
             return None
@@ -52,9 +55,16 @@ class EMAMomentumStrategy:
             return None
         if regime == FastRegimeName.VOLATILE_TRANSITION.value:
             return None
+        if regime in self.allowed_regimes:
+            if diag is not None:
+                diag.inc(self.strategy_id, "trend_regime_pass")
         if context.open_position is not None:
+            if diag is not None:
+                diag.inc(self.strategy_id, "existing_position_blocked")
             return None
         if context.cooldown is not None and context.cooldown.bars_remaining > 0:
+            if diag is not None:
+                diag.inc(self.strategy_id, "cooldown_blocked")
             return None
 
         h = col(df, "high")
@@ -66,44 +76,67 @@ class EMAMomentumStrategy:
         adx_val = float(calc_adx(h, l, c, 14).iloc[-1])
         if adx_val <= float(self.cfg.adx_min):
             return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "adx_pass")
 
-        e9 = ema(c, 9)
-        e21 = ema(c, 21)
-        e50 = ema(c, 50)
+        e9 = ema(c, int(self.cfg.ema_fast))
+        e21 = ema(c, int(self.cfg.ema_slow))
+        e50 = ema(c, int(self.cfg.ema_trend))
         if len(e9) < 2:
             return None
         cross_up = float(e9.iloc[-2]) <= float(e21.iloc[-2]) and float(e9.iloc[-1]) > float(e21.iloc[-1])
         if not cross_up:
             return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "ema_cross_pass")
         px = float(c.iloc[-1])
         if px <= float(e50.iloc[-1]):
             return None
-        vol_avg = float(v.iloc[-6:-1].mean()) if len(v) >= 6 else float(v.iloc[-1])
-        if float(v.iloc[-1]) <= float(self.cfg.volume_mult) * max(vol_avg, 1e-9):
+        if diag is not None:
+            diag.inc(self.strategy_id, "ema50_pass")
+        vol_lookback = max(2, int(getattr(self.cfg, "volume_lookback", 5)))
+        vol_avg = float(v.iloc[-vol_lookback:-1].mean()) if len(v) >= vol_lookback else float(v.iloc[-1])
+        if float(v.iloc[-1]) <= float(self.cfg.volume_multiple) * max(vol_avg, 1e-9):
             return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "volume_pass")
         macd = MACD(close=c)
         if float(macd.macd_diff().iloc[-1]) <= 0:
             return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "macd_pass")
 
         if regime == FastRegimeName.BEAR_TREND.value:
+            if not bool(getattr(self.cfg, "allow_bear_bounce", True)):
+                return None
             if not self._bear_bounce_ok(context, atr_now):
                 return None
+            if diag is not None:
+                diag.inc(self.strategy_id, "bear_bounce_filter_pass")
         elif regime != FastRegimeName.BULL_TREND.value:
             return None
 
-        stop = px - float(self.cfg.stop_atr_mult) * atr_now
-        tp = px + float(self.cfg.tp_atr_mult) * atr_now
+        stop = px - float(self.cfg.atr_stop_multiple) * atr_now
+        tp = px + float(self.cfg.atr_tp_multiple) * atr_now
+        if tp <= px:
+            return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "tp_distance_pass")
         edge = (tp - px) / px if px > 0 else 0.0
         fee_rt = context.fee_assumptions.round_trip_fee_pct
         min_edge_mult = float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5))
         if not has_minimum_reward_after_fees(px, tp, fee_rt, min_edge_mult):
             return None
+        if diag is not None:
+            diag.inc(self.strategy_id, "fee_edge_pass")
         ts = context.bar_timestamp or datetime.now(timezone.utc)
         if hasattr(ts, "to_pydatetime"):
             ts = ts.to_pydatetime()
         hmm_label = "unknown"
         if context.hmm_state is not None:
             hmm_label = str(getattr(context.hmm_state, "label", "unknown"))
+        if diag is not None:
+            diag.inc(self.strategy_id, "signal_emitted")
 
         return Signal(
             symbol=context.symbol,
