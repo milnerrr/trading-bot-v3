@@ -22,6 +22,7 @@ def _args(**overrides) -> argparse.Namespace:
         "ema_atr_stop_multiple": None,
         "ema_atr_tp_multiple": None,
         "ema_cooldown_bars": None,
+        "ema_allow_bear_bounce": None,
         "enabled_strategies": None,
     }
     base.update(overrides)
@@ -50,6 +51,15 @@ def test_apply_intraday_cli_overrides_updates_strategy_config():
     assert config.INTRADAY.ema_momentum.atr_stop_multiple == 1.25
     assert config.INTRADAY.ema_momentum.atr_tp_multiple == 1.5
     assert config.INTRADAY.enabled_strategies == ("ema_momentum",)
+
+
+def test_apply_intraday_cli_overrides_ema_allow_bear_bounce():
+    args = _args(ema_allow_bear_bounce="false")
+    apply_intraday_cli_overrides(args)
+    assert config.INTRADAY.ema_momentum.allow_bear_bounce is False
+    args2 = _args(ema_allow_bear_bounce="true")
+    apply_intraday_cli_overrides(args2)
+    assert config.INTRADAY.ema_momentum.allow_bear_bounce is True
 
 
 def test_parse_enabled_strategies_arg_rejects_invalid_strategy():

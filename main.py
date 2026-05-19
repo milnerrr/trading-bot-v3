@@ -93,6 +93,9 @@ def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
         config.INTRADAY.ema_momentum.atr_tp_multiple = float(args.ema_atr_tp_multiple)
     if args.ema_cooldown_bars is not None:
         config.INTRADAY.ema_momentum.cooldown_bars_after_stop = int(args.ema_cooldown_bars)
+    if getattr(args, "ema_allow_bear_bounce", None) is not None:
+        raw = str(args.ema_allow_bear_bounce).strip().lower()
+        config.INTRADAY.ema_momentum.allow_bear_bounce = raw in ("1", "true", "yes", "on")
 
     enabled = parse_enabled_strategies_arg(args.enabled_strategies)
     if enabled is not None:
@@ -1215,6 +1218,12 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument("--ema-atr-stop-multiple", type=float, default=None)
     parser.add_argument("--ema-atr-tp-multiple", type=float, default=None)
     parser.add_argument("--ema-cooldown-bars", type=int, default=None)
+    parser.add_argument(
+        "--ema-allow-bear-bounce",
+        choices=["true", "false"],
+        default=None,
+        help="Enable/disable bear-trend bounce entries for EMA momentum.",
+    )
     parser.add_argument(
         "--enabled-strategies",
         default=None,
