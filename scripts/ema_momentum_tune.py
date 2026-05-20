@@ -133,7 +133,7 @@ def _parse_run(log_dir: Path) -> tuple[Dict[str, Any], Dict[str, int], Dict[str,
         trades = pd.read_csv(trade_path)
         if not trades.empty and "net_pnl" in trades.columns:
             fr_col = None
-            for c in ("fast_regime", "metadata_fast_regime"):
+            for c in ("meta_fast_regime", "fast_regime", "metadata_fast_regime"):
                 if c in trades.columns:
                     fr_col = c
                     break
@@ -201,10 +201,25 @@ def main() -> None:
     parser.add_argument("--end", default="2026-05-18")
     parser.add_argument(
         "--phase",
-        choices=["baseline", "adx", "volume", "tp", "stop", "cooldown", "bear", "combined"],
+        choices=[
+            "baseline",
+            "adx",
+            "volume",
+            "tp",
+            "stop",
+            "cooldown",
+            "bear",
+            "combined",
+            "all-one-factor",
+        ],
         required=True,
     )
     parser.add_argument("--results-json", default="data/tuning/ema_dev_results.json")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Discard prior results file before this phase (use when restarting tuning).",
+    )
     args = parser.parse_args()
 
     env = os.environ.copy()
@@ -213,8 +228,30 @@ def main() -> None:
     results_path = REPO_ROOT / args.results_json
     results_path.parent.mkdir(parents=True, exist_ok=True)
     existing: List[Dict[str, Any]] = []
-    if results_path.exists():
+    if results_path.exists() and not args.reset:
         existing = json.loads(results_path.read_text(encoding="utf-8"))
+    elif args.reset and results_path.exists():
+        results_path.unlink()
+
+    if args.phase == "all-one-factor":
+        for sub in ("baseline", "adx", "volume", "tp", "stop", "cooldown", "bear"):
+            sub_args = argparse.Namespace(**{**vars(args), "phase": sub, "reset": sub == "baseline"})
+            argv = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--phase",
+                sub,
+                "--start",
+                args.start,
+                "--end",
+                args.end,
+                "--results-json",
+                args.results_json,
+            ]
+            if sub == "baseline":
+                argv.append("--reset")
+            subprocess.run(argv, cwd=str(REPO_ROOT), env=env, check=True)
+        return
 
     runs: List[EmaParams] = []
     if args.phase == "baseline":
@@ -234,6 +271,23 @@ def main() -> None:
             EmaParams(allow_bear_bounce=True, label="bear=true"),
             EmaParams(allow_bear_bounce=False, label="bear=false"),
         ]
+    elif args.phase == "combined":
+        runs = []
+        for a in (18, 20, 22):
+            for v in (1.0, 1.1, 1.25):
+                for t in (1.0, 1.25, 1.5):
+                    for s in (0.75, 1.0, 1.25):
+                        runs.append(
+                            EmaParams(
+                                adx_min=a,
+                                volume_multiple=v,
+                                atr_tp_multiple=t,
+                                atr_stop_multiple=s,
+                                cooldown_bars=3,
+                                allow_bear_bounce=False,
+                                label=f"adx={a},vol={v},tp={t},stop={s},cd=3,bear=false",
+                            )
+                        )
 
     for p in runs:
         print(f"Running {p.summary()} ...", flush=True)
