@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from types import SimpleNamespace
 
 import config
-from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg
+from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg, refresh_intraday_config_aliases
 
 
 def _args(**overrides) -> argparse.Namespace:
@@ -59,3 +60,22 @@ def test_parse_enabled_strategies_arg_rejects_invalid_strategy():
         assert "invalid" in str(exc)
     else:
         raise AssertionError("expected ValueError for unsupported enabled strategy")
+
+
+def test_refresh_intraday_config_aliases_updates_strategy_modules(monkeypatch):
+    import core.intraday_orchestrator as intraday_orchestrator_mod
+    import core.intraday_strategies.ema_momentum as ema_momentum_mod
+    import core.intraday_strategies.vwap_mr as vwap_mr_mod
+
+    sentinel = SimpleNamespace(
+        enabled_strategies=("vwap_mr",),
+        vwap_mr=SimpleNamespace(enabled=True),
+        ema_momentum=SimpleNamespace(enabled=True),
+    )
+    monkeypatch.setattr(config, "INTRADAY", sentinel)
+
+    refresh_intraday_config_aliases()
+
+    assert intraday_orchestrator_mod.INTRADAY_CFG is sentinel
+    assert vwap_mr_mod.INTRADAY_CFG is sentinel
+    assert ema_momentum_mod.INTRADAY_CFG is sentinel
