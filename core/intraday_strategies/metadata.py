@@ -73,6 +73,21 @@ def metadata_complete(meta: Dict[str, Any]) -> bool:
     return REQUIRED_METADATA_KEYS.issubset(set(meta.keys()))
 
 
+def has_minimum_expected_edge(
+    expected_edge_pct: float,
+    round_trip_fee_pct: float,
+    min_edge_multiple: float,
+) -> bool:
+    """True when advisory expected edge clears the fee gate (no fixed TP required)."""
+    try:
+        edge = float(expected_edge_pct)
+        fee_rt = float(round_trip_fee_pct)
+        mult = float(min_edge_multiple)
+    except (TypeError, ValueError):
+        return False
+    return edge >= fee_rt * mult
+
+
 def has_minimum_reward_after_fees(
     entry_price: float,
     take_profit: Optional[float],

@@ -25,6 +25,9 @@ class EmaParams:
     atr_stop_multiple: Optional[float] = None
     cooldown_bars: Optional[int] = None
     allow_bear_bounce: Optional[bool] = None
+    exit_mode: Optional[str] = None
+    trailing_atr_multiple: Optional[float] = None
+    fee_edge_atr_multiple: Optional[float] = None
     label: str = ""
 
     def cli_args(self) -> List[str]:
@@ -41,6 +44,12 @@ class EmaParams:
             out.extend(["--ema-cooldown-bars", str(self.cooldown_bars)])
         if self.allow_bear_bounce is not None:
             out.extend(["--ema-allow-bear-bounce", "true" if self.allow_bear_bounce else "false"])
+        if self.exit_mode is not None:
+            out.extend(["--ema-exit-mode", str(self.exit_mode)])
+        if self.trailing_atr_multiple is not None:
+            out.extend(["--ema-trailing-atr-multiple", str(self.trailing_atr_multiple)])
+        if self.fee_edge_atr_multiple is not None:
+            out.extend(["--ema-fee-edge-atr-multiple", str(self.fee_edge_atr_multiple)])
         return out
 
     def summary(self) -> str:
@@ -109,6 +118,7 @@ def _parse_run(log_dir: Path) -> tuple[Dict[str, Any], Dict[str, int], Dict[str,
         "trade_count": int(sq.get("trade_count", 0)),
         "net_win_rate": float(sq.get("net_win_rate", 0.0)),
         "profit_factor": float(sq.get("profit_factor", 0.0)),
+        "profit_factor_raw": sq.get("profit_factor_raw", sq.get("profit_factor", 0.0)),
         "average_net_trade": float(sq.get("average_trade_net", 0.0)),
         "stop_count": int(sq.get("stop_count", 0)),
         "take_profit_count": int(sq.get("take_profit_count", 0)),
@@ -211,6 +221,10 @@ def main() -> None:
             "bear",
             "combined",
             "all-one-factor",
+            "tp-extended",
+            "exit-mode",
+            "trailing",
+            "v2-pipeline",
         ],
         required=True,
     )
@@ -232,6 +246,31 @@ def main() -> None:
         existing = json.loads(results_path.read_text(encoding="utf-8"))
     elif args.reset and results_path.exists():
         results_path.unlink()
+
+    if args.phase == "v2-pipeline":
+        for sub, reset in (
+            ("baseline", True),
+            ("tp-extended", False),
+            ("exit-mode", False),
+            ("trailing", False),
+            ("bear", False),
+        ):
+            argv = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--phase",
+                sub,
+                "--start",
+                args.start,
+                "--end",
+                args.end,
+                "--results-json",
+                args.results_json,
+            ]
+            if reset:
+                argv.append("--reset")
+            subprocess.run(argv, cwd=str(REPO_ROOT), env=env, check=True)
+        return
 
     if args.phase == "all-one-factor":
         for sub in ("baseline", "adx", "volume", "tp", "stop", "cooldown", "bear"):
@@ -262,6 +301,21 @@ def main() -> None:
         runs = [EmaParams(volume_multiple=v, label=f"vol={v}") for v in (1.0, 1.1, 1.25, 1.5)]
     elif args.phase == "tp":
         runs = [EmaParams(atr_tp_multiple=t, label=f"tp={t}") for t in (0.75, 1.0, 1.25, 1.5, 2.0)]
+    elif args.phase == "tp-extended":
+        runs = [
+            EmaParams(atr_tp_multiple=t, exit_mode="atr_tp", label=f"tp={t}")
+            for t in (1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+        ]
+    elif args.phase == "exit-mode":
+        runs = [
+            EmaParams(exit_mode=m, label=f"exit={m}")
+            for m in ("atr_tp", "ema_cross_exit", "trailing_atr")
+        ]
+    elif args.phase == "trailing":
+        runs = [
+            EmaParams(exit_mode="trailing_atr", trailing_atr_multiple=t, label=f"trail={t}")
+            for t in (1.0, 1.5, 2.0)
+        ]
     elif args.phase == "stop":
         runs = [EmaParams(atr_stop_multiple=s, label=f"stop={s}") for s in (0.75, 1.0, 1.25, 1.5)]
     elif args.phase == "cooldown":
@@ -303,8 +357,13 @@ def main() -> None:
         }
         existing.append(row)
         results_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        pf_raw = res.metrics.get("profit_factor_raw", res.profit_factor)
+        pf_txt = "inf" if pf_raw == "inf" else f"{float(pf_raw):.2f}"
+        tp_pass = res.attribution.get("tp_distance_pass", 0)
+        fee_pass = res.attribution.get("fee_edge_pass", 0)
         print(
-            f"  net_pnl={res.net_pnl:.2f} trades={res.trade_count} pf={res.profit_factor:.2f}",
+            f"  net_pnl={res.net_pnl:.2f} trades={res.trade_count} pf={pf_txt} "
+            f"tp_pass={tp_pass} fee_pass={fee_pass} same_bar={res.metrics.get('same_bar_exits', 0)}",
             flush=True,
         )
 

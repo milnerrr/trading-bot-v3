@@ -1,6 +1,7 @@
 """Discrete backtest engine — causal fills and no same-bar lookahead on entry."""
 
 from datetime import datetime, timezone
+from typing import Optional
 
 import pandas as pd
 
@@ -9,7 +10,7 @@ from core.regime_strategies import Direction, Signal
 from backtest.discrete_engine import DiscreteBacktestEngine
 
 
-def _signal(entry: float, stop: float, tp: float) -> Signal:
+def _signal(entry: float, stop: float, tp: Optional[float]) -> Signal:
     return Signal(
         symbol="BTC/USD",
         direction=Direction.LONG,
@@ -118,6 +119,43 @@ def test_conservative_same_bar_policy_blocks_tp_only_exit():
     )
     assert len(eng.positions) == 1
     assert len(eng.trades) == 0
+
+
+def test_fee_edge_allows_signal_without_take_profit_when_metadata_edge_ok():
+    eng = DiscreteBacktestEngine(initial_capital=10_000, fill_delay_bars=0, symbol="BTC/USD")
+    sig = _signal(100.0, 99.0, None)
+    sig.metadata["expected_edge_pct"] = 0.02
+    sig.metadata["estimated_round_trip_fee_pct"] = 0.005
+    eng.apply_signal(sig, bar_index=0, bar_time=pd.Timestamp("2024-01-01", tz="UTC"))
+    assert eng.rejected_by_reason()["fee_edge"] == 0
+    assert eng.pending_entry is not None
+
+
+def test_strategy_exit_closes_position():
+    eng = DiscreteBacktestEngine(initial_capital=10_000, fill_delay_bars=0, symbol="BTC/USD")
+    sig = _signal(100.0, 99.0, 110.0)
+    eng.apply_signal(sig, bar_index=0, bar_time=pd.Timestamp("2024-01-01", tz="UTC"))
+    eng.update_open_positions(
+        bar_index=0,
+        bar_time=pd.Timestamp("2024-01-01", tz="UTC"),
+        open_px=100,
+        high_px=100.2,
+        low_px=99.5,
+        close_px=100.1,
+    )
+    key = next(iter(eng.positions))
+    eng.update_open_positions(
+        bar_index=1,
+        bar_time=pd.Timestamp("2024-01-01 00:05", tz="UTC"),
+        open_px=100.1,
+        high_px=100.3,
+        low_px=99.8,
+        close_px=100.2,
+        strategy_exit={key: True},
+    )
+    assert len(eng.positions) == 0
+    assert len(eng.trades) == 1
+    assert eng.trades[0].exit_reason == "strategy_exit"
 
 
 def test_stop_cooldown_is_strategy_specific():

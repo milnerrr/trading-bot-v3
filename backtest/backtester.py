@@ -1314,7 +1314,12 @@ class AllocationBacktester:
                 random_seed=random_seed,
                 misclassification_noise_pct=misclassification_noise_pct,
             )
-        from backtest.performance import compute_performance_metrics, print_performance_report
+        from backtest.performance import (
+            compute_performance_metrics,
+            compute_profit_factor,
+            print_performance_report,
+            profit_factor_for_json,
+        )
 
         metrics = compute_performance_metrics(
             equity_curve=eq_df,
@@ -1441,13 +1446,15 @@ class AllocationBacktester:
                 winners = pd.DataFrame()
                 losers = pd.DataFrame()
             avg_trade_net = net_pnl / float(len(trades_df)) if len(trades_df) else 0.0
+            trade_pf = compute_profit_factor(trades_df, pnl_column="net_pnl")
             run_meta["strategy_quality"] = {
                 "gross_pnl": gross_pnl,
                 "fees": fees,
                 "net_pnl": net_pnl,
                 "trade_count": int(len(trades_df)),
                 "net_win_rate": float((trades_df["net_pnl"] > 0).mean()) if "net_pnl" in trades_df.columns and len(trades_df) else 0.0,
-                "profit_factor": float(metrics.get("profit_factor", 0.0)),
+                "profit_factor": profit_factor_for_json(trade_pf),
+                "profit_factor_raw": trade_pf if trade_pf != float("inf") else "inf",
                 "average_trade_net": avg_trade_net,
                 "average_winner": float(winners["net_pnl"].mean()) if not winners.empty else 0.0,
                 "average_loser": float(losers["net_pnl"].mean()) if not losers.empty else 0.0,

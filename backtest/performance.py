@@ -35,6 +35,39 @@ def _safe_div(a: float, b: float) -> float:
     return float(a / b) if b not in (0, 0.0) else 0.0
 
 
+def compute_profit_factor(trades: pd.DataFrame, *, pnl_column: str = "net_pnl") -> float:
+    """Profit factor from per-trade PnL: gross wins / abs(gross losses).
+
+    Returns ``inf`` when there are winning trades and no losing trades, ``0`` when
+    there are no winners, and ``0`` for an empty trade frame.
+    """
+    if trades is None or trades.empty:
+        return 0.0
+    col = pnl_column
+    if col not in trades.columns:
+        if "pnl" in trades.columns:
+            col = "pnl"
+        elif "net_pnl" in trades.columns:
+            col = "net_pnl"
+        else:
+            return 0.0
+    pnl = pd.to_numeric(trades[col], errors="coerce").fillna(0.0)
+    gross_profit = float(pnl[pnl > 0].sum())
+    gross_loss = float(pnl[pnl < 0].sum())
+    if gross_loss == 0.0:
+        return float("inf") if gross_profit > 0.0 else 0.0
+    return gross_profit / abs(gross_loss)
+
+
+def profit_factor_for_json(value: float) -> float:
+    """JSON-safe profit factor (``inf`` becomes a large finite sentinel)."""
+    if value == float("inf"):
+        return 1e9
+    if value != value:  # NaN
+        return 0.0
+    return float(value)
+
+
 def _drawdown_stats(equity: pd.Series) -> Dict[str, float]:
     peak = equity.cummax()
     dd = (equity / peak) - 1.0
@@ -81,7 +114,9 @@ def compute_performance_metrics(
     if "delta_shares" in trades_df.columns and "exec_price" in trades_df.columns:
         trades_df["gross_pnl"] = -(trades_df["delta_shares"] * trades_df["exec_price"])
         trades_df["pnl"] = trades_df["gross_pnl"] - trades_df.get("fees", 0.0)
-    else:
+    elif "net_pnl" in trades_df.columns:
+        trades_df["pnl"] = pd.to_numeric(trades_df["net_pnl"], errors="coerce").fillna(0.0)
+    elif "pnl" not in trades_df.columns:
         trades_df["pnl"] = 0.0
 
     wins = trades_df[trades_df["pnl"] > 0]
@@ -89,7 +124,7 @@ def compute_performance_metrics(
     win_rate = _safe_div(len(wins), len(trades_df))
     avg_win = float(wins["pnl"].mean()) if not wins.empty else 0.0
     avg_loss = float(losses["pnl"].mean()) if not losses.empty else 0.0
-    profit_factor = _safe_div(float(wins["pnl"].sum()), abs(float(losses["pnl"].sum())))
+    profit_factor = compute_profit_factor(trades_df, pnl_column="pnl")
 
     max_consec_losses = 0
     cur_losses = 0

@@ -14,8 +14,10 @@ from core.intraday_strategies.context import StrategyContext
 from core.intraday_strategies.indicators import adx as calc_adx
 from core.intraday_strategies.indicators import atr as calc_atr
 from core.intraday_strategies.indicators import col, ema, rolling_vwap_24h
+from core.intraday_strategies.ema_exits import projected_edge_pct
 from core.intraday_strategies.metadata import (
     build_intraday_metadata,
+    has_minimum_expected_edge,
     has_minimum_reward_after_fees,
 )
 from core.regime_strategies import Direction, Signal
@@ -117,16 +119,30 @@ class EMAMomentumStrategy:
             return None
 
         stop = px - float(self.cfg.atr_stop_multiple) * atr_now
-        tp = px + float(self.cfg.atr_tp_multiple) * atr_now
-        if tp <= px:
-            return None
-        if diag is not None:
-            diag.inc(self.strategy_id, "tp_distance_pass")
-        edge = (tp - px) / px if px > 0 else 0.0
+        exit_mode = str(getattr(self.cfg, "ema_exit_mode", "atr_tp")).strip().lower()
         fee_rt = context.fee_assumptions.round_trip_fee_pct
         min_edge_mult = float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5))
-        if not has_minimum_reward_after_fees(px, tp, fee_rt, min_edge_mult):
-            return None
+        fee_edge_mult = float(getattr(self.cfg, "fee_edge_atr_multiple", 2.0))
+
+        if exit_mode == "atr_tp":
+            tp = px + float(self.cfg.atr_tp_multiple) * atr_now
+            if tp <= px:
+                return None
+            if diag is not None:
+                diag.inc(self.strategy_id, "tp_distance_pass")
+            edge = (tp - px) / px if px > 0 else 0.0
+            if not has_minimum_reward_after_fees(px, tp, fee_rt, min_edge_mult):
+                return None
+        else:
+            tp = None
+            edge = projected_edge_pct(atr_now, px, fee_edge_mult)
+            if edge <= 0:
+                return None
+            if diag is not None:
+                diag.inc(self.strategy_id, "tp_distance_pass")
+            if not has_minimum_expected_edge(edge, fee_rt, min_edge_mult):
+                return None
+
         if diag is not None:
             diag.inc(self.strategy_id, "fee_edge_pass")
         ts = context.bar_timestamp or datetime.now(timezone.utc)
@@ -161,5 +177,7 @@ class EMAMomentumStrategy:
                 expected_edge_pct=edge,
                 estimated_round_trip_fee_pct=fee_rt,
                 cooldown_bars_after_stop=int(getattr(self.cfg, "cooldown_bars_after_stop", 6)),
+                ema_exit_mode=exit_mode,
+                trailing_atr_multiple=float(getattr(self.cfg, "trailing_atr_multiple", 1.5)),
             ),
         )

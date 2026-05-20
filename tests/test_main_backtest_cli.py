@@ -6,7 +6,24 @@ import argparse
 from types import SimpleNamespace
 
 import config
+import pytest
 from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg, refresh_intraday_config_aliases
+
+
+@pytest.fixture(autouse=True)
+def _restore_intraday_cfg_aliases():
+    yield
+    config.INTRADAY.vwap_mr.zscore_entry = -2.0
+    config.INTRADAY.vwap_mr.adx_max = 20.0
+    config.INTRADAY.vwap_mr.tp_mode = "vwap"
+    config.INTRADAY.vwap_mr.fixed_tp_atr_multiple = 1.0
+    config.INTRADAY.ema_momentum.adx_min = 25.0
+    config.INTRADAY.ema_momentum.volume_multiple = 1.5
+    config.INTRADAY.ema_momentum.atr_stop_multiple = 1.0
+    config.INTRADAY.ema_momentum.atr_tp_multiple = 1.0
+    config.INTRADAY.ema_momentum.allow_bear_bounce = True
+    config.INTRADAY.ema_momentum.ema_exit_mode = "atr_tp"
+    refresh_intraday_config_aliases()
 
 
 def _args(**overrides) -> argparse.Namespace:
@@ -24,6 +41,9 @@ def _args(**overrides) -> argparse.Namespace:
         "ema_atr_tp_multiple": None,
         "ema_cooldown_bars": None,
         "ema_allow_bear_bounce": None,
+        "ema_exit_mode": None,
+        "ema_trailing_atr_multiple": None,
+        "ema_fee_edge_atr_multiple": None,
         "enabled_strategies": None,
     }
     base.update(overrides)
@@ -52,6 +72,15 @@ def test_apply_intraday_cli_overrides_updates_strategy_config():
     assert config.INTRADAY.ema_momentum.atr_stop_multiple == 1.25
     assert config.INTRADAY.ema_momentum.atr_tp_multiple == 1.5
     assert config.INTRADAY.enabled_strategies == ("ema_momentum",)
+
+
+def test_apply_intraday_cli_overrides_ema_exit_mode():
+    import core.intraday_strategies.ema_momentum as ema_mod
+
+    args = _args(ema_exit_mode="ema_cross_exit", ema_trailing_atr_multiple=1.25)
+    apply_intraday_cli_overrides(args)
+    assert ema_mod.INTRADAY_CFG.ema_momentum.ema_exit_mode == "ema_cross_exit"
+    assert ema_mod.INTRADAY_CFG.ema_momentum.trailing_atr_multiple == pytest.approx(1.25)
 
 
 def test_apply_intraday_cli_overrides_ema_allow_bear_bounce():

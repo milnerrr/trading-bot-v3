@@ -11,6 +11,13 @@ from core.intraday_strategies.context import FeeAssumptions, StrategyContext
 from core.intraday_strategies.ema_momentum import EMAMomentumStrategy
 from core.intraday_strategies.vwap_mr import VWAPMeanReversionStrategy
 from core.regime_strategies import Direction, Signal
+from main import refresh_intraday_config_aliases
+
+
+@pytest.fixture(autouse=True)
+def _restore_intraday_cfg_aliases():
+    yield
+    refresh_intraday_config_aliases()
 
 
 def _trend_bars(n: int = 200, up: bool = True) -> pd.DataFrame:

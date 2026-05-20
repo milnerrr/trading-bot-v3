@@ -390,9 +390,12 @@ class DiscreteBacktestEngine:
         threshold = fee_f * self.min_expected_edge_vs_fees
         if edge_f < threshold:
             return f"expected_edge_below_threshold({edge_f:.6f}<{threshold:.6f})", threshold
+        tp = getattr(signal, "take_profit", None)
+        if tp in (None, "", 0, 0.0):
+            return None, threshold
         if not has_minimum_reward_after_fees(
             getattr(signal, "entry_price", None),
-            getattr(signal, "take_profit", None),
+            tp,
             fee_f,
             self.min_expected_edge_vs_fees,
         ):

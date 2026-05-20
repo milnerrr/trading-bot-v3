@@ -410,6 +410,9 @@ class EMAMomentumConfig:
     volume_lookback: int = 5
     atr_stop_multiple: float = 1.0
     atr_tp_multiple: float = 1.0
+    ema_exit_mode: str = "atr_tp"
+    trailing_atr_multiple: float = 1.5
+    fee_edge_atr_multiple: float = 2.0
     bear_bounce_atr_multiple: float = 1.0
     allow_bear_bounce: bool = True
     position_size_pct: float = 0.03

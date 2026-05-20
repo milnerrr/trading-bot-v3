@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import time as _time_module
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -30,32 +28,53 @@ logger = logging.getLogger(__name__)
 # Match live ``TradingSystem`` bar_history retention (main.py tail(5000)).
 _INTRADAY_BAR_LOOKBACK = 5000
 
-# #region agent log
-_DEBUG_LOG_PATH = "/Users/milnerr/Projects/trading-bot-v3/.cursor/debug-936aa7.log"
 
+def _ema_position_exits(
+    engine: DiscreteBacktestEngine,
+    bar_slice: pd.DataFrame,
+    close_px: float,
+) -> Dict[str, bool]:
+    """Strategy-managed exits for EMA momentum (cross-down / trailing stop ratchet)."""
+    from core.intraday_strategies.ema_exits import (
+        atr_from_bars,
+        ema_crossed_down,
+        trailing_stop_update,
+    )
 
-def _agent_dbg(hypothesis_id: str, location: str, message: str, data: dict, *, run_id: str = "pre-fix") -> None:
-    payload = {
-        "sessionId": "936aa7",
-        "runId": run_id,
-        "hypothesisId": hypothesis_id,
-        "location": location,
-        "message": message,
-        "data": data,
-        "timestamp": int(_time_module.time() * 1000),
-    }
-    try:
-        with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as _f:
-            _f.write(json.dumps(payload, default=str) + "\n")
-    except Exception:
-        pass
+    strategy_exit: Dict[str, bool] = {}
+    if bar_slice is None or len(bar_slice) < 30:
+        return strategy_exit
+    close = bar_slice["close"] if "close" in bar_slice.columns else bar_slice.iloc[:, 3]
+    atr_now = atr_from_bars(bar_slice)
+    ema_fast = int(getattr(config.INTRADAY.ema_momentum, "ema_fast", 9))
+    ema_slow = int(getattr(config.INTRADAY.ema_momentum, "ema_slow", 21))
 
-
-def _agent_dbg_sample_bar(i: int) -> bool:
-    return i == 0 or i in (99, 999, 4999, 9999, 19999) or (i > 0 and i % 10000 == 0)
-
-
-# #endregion
+    for key, pos in list(engine.positions.items()):
+        if str(pos.strategy_id) != "ema_momentum":
+            continue
+        mode = str(pos.metadata.get("ema_exit_mode", "atr_tp")).strip().lower()
+        if mode == "ema_cross_exit":
+            if ema_crossed_down(close, fast=ema_fast, slow=ema_slow):
+                strategy_exit[key] = True
+        elif mode == "trailing_atr":
+            trail_mult = float(
+                pos.metadata.get(
+                    "trailing_atr_multiple",
+                    getattr(config.INTRADAY.ema_momentum, "trailing_atr_multiple", 1.5),
+                )
+            )
+            peak = float(pos.metadata.get("peak_price", pos.entry_price))
+            peak, new_stop = trailing_stop_update(
+                peak_price=peak,
+                close_px=close_px,
+                atr_now=atr_now,
+                trailing_atr_multiple=trail_mult,
+                current_stop=pos.stop_loss,
+            )
+            pos.metadata["peak_price"] = peak
+            if new_stop > pos.stop_loss:
+                pos.stop_loss = new_stop
+    return strategy_exit
 
 
 def _safe_state(regime_id: int, confidence: float, probs: np.ndarray, regime_name: str = "UNKNOWN"):
@@ -248,20 +267,6 @@ def run_intraday_discrete_walk_forward(
 
         window_idx = window_intraday.index
         day_regime_cache: Dict[pd.Timestamp, Dict[str, Any]] = {}
-        # #region agent log
-        _fold_t0 = _time_module.time()
-        _agent_dbg(
-            "H4",
-            "intraday_discrete_runner.py:fold_start",
-            "walk_forward_fold",
-            {
-                "window_start": int(window_start),
-                "base_pos": int(base_pos),
-                "window_intraday_bars": int(len(window_idx)),
-                "total_intraday_bars": int(len(intraday_bars)),
-            },
-        )
-        # #endregion
 
         for i in range(len(window_idx)):
             ts = window_idx[i]
@@ -269,22 +274,6 @@ def run_intraday_discrete_walk_forward(
             end_pos = int(global_pos) + 1
             start_pos = max(0, end_pos - _INTRADAY_BAR_LOOKBACK)
             bar_slice = intraday_bars.iloc[start_pos:end_pos]
-            # #region agent log
-            if _agent_dbg_sample_bar(i):
-                _agent_dbg(
-                    "H1",
-                    "intraday_discrete_runner.py:bar_loop",
-                    "bar_slice_growth",
-                    {
-                        "i": int(i),
-                        "global_pos": int(global_pos),
-                        "bar_slice_start_pos": int(start_pos),
-                        "bar_slice_len": int(len(bar_slice)),
-                        "fold_elapsed_s": round(_time_module.time() - _fold_t0, 3),
-                    },
-                    run_id="post-fix",
-                )
-            # #endregion
             if len(bar_slice) < 30:
                 continue
 
@@ -300,15 +289,6 @@ def run_intraday_discrete_walk_forward(
                     }
                 else:
                     oos_clean = daily_arr[:prior_n]
-                    # #region agent log
-                    if _agent_dbg_sample_bar(i):
-                        _agent_dbg(
-                            "H3",
-                            "intraday_discrete_runner.py:regime_cache_miss",
-                            "hmm_predict_input_size",
-                            {"daily_features_len": int(len(oos_clean)), "ts_norm": str(ts_norm)},
-                        )
-                    # #endregion
                     probs = hmm.predict_regime_proba(oos_clean)[-1]
                     regime_id = int(np.argmax(probs))
                     confidence = float(probs[regime_id])
@@ -335,10 +315,6 @@ def run_intraday_discrete_walk_forward(
             close_px = float(row["close"])
 
             if i % eval_every == 0:
-                # #region agent log
-                if _agent_dbg_sample_bar(i):
-                    _t_sig = _time_module.time()
-                # #endregion
                 signals = orchestrator.generate_signals(
                     symbol,
                     bar_slice,
@@ -349,20 +325,6 @@ def run_intraday_discrete_walk_forward(
                     portfolio_equity=engine._equity(close_px),
                 )
                 fr_state = orchestrator.fast.state
-                # #region agent log
-                if _agent_dbg_sample_bar(i):
-                    _agent_dbg(
-                        "H2",
-                        "intraday_discrete_runner.py:generate_signals",
-                        "signal_eval_duration",
-                        {
-                            "bar_slice_len": int(len(bar_slice)),
-                            "signal_eval_s": round(_time_module.time() - _t_sig, 4),
-                            "signals_n": int(len(signals)),
-                        },
-                        run_id="post-fix",
-                    )
-                # #endregion
             else:
                 fr_state = orchestrator.fast.update(bar_slice)
             fast_regime_series.append({"timestamp": ts, "fast_regime": fr_state.active.value})
@@ -431,6 +393,7 @@ def run_intraday_discrete_walk_forward(
                             bar_time=ts,
                         )
 
+            ema_exits = _ema_position_exits(engine, bar_slice, close_px)
             engine.update_open_positions(
                 bar_index=i,
                 bar_time=ts,
@@ -438,6 +401,7 @@ def run_intraday_discrete_walk_forward(
                 high_px=high_px,
                 low_px=low_px,
                 close_px=close_px,
+                strategy_exit=ema_exits,
             )
 
             regimes.append(

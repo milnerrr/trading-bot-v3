@@ -109,6 +109,12 @@ def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
     if getattr(args, "ema_allow_bear_bounce", None) is not None:
         raw = str(args.ema_allow_bear_bounce).strip().lower()
         config.INTRADAY.ema_momentum.allow_bear_bounce = raw in ("1", "true", "yes", "on")
+    if getattr(args, "ema_exit_mode", None) is not None:
+        config.INTRADAY.ema_momentum.ema_exit_mode = str(args.ema_exit_mode).strip().lower()
+    if getattr(args, "ema_trailing_atr_multiple", None) is not None:
+        config.INTRADAY.ema_momentum.trailing_atr_multiple = float(args.ema_trailing_atr_multiple)
+    if getattr(args, "ema_fee_edge_atr_multiple", None) is not None:
+        config.INTRADAY.ema_momentum.fee_edge_atr_multiple = float(args.ema_fee_edge_atr_multiple)
 
     enabled = parse_enabled_strategies_arg(args.enabled_strategies)
     if enabled is not None:
@@ -1237,6 +1243,14 @@ def _run_backtest_cli(argv: list[str]) -> None:
         default=None,
         help="Enable/disable bear-trend bounce entries for EMA momentum.",
     )
+    parser.add_argument(
+        "--ema-exit-mode",
+        choices=["atr_tp", "ema_cross_exit", "trailing_atr"],
+        default=None,
+        help="EMA momentum exit style: fixed ATR TP, EMA cross-down, or ATR trailing stop.",
+    )
+    parser.add_argument("--ema-trailing-atr-multiple", type=float, default=None)
+    parser.add_argument("--ema-fee-edge-atr-multiple", type=float, default=None)
     parser.add_argument(
         "--enabled-strategies",
         default=None,
