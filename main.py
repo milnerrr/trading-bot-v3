@@ -67,7 +67,20 @@ def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
     return out
 
 
+def refresh_intraday_config_aliases() -> None:
+    """Refresh modules that cache ``config.INTRADAY`` via from-import aliases."""
+    import core.intraday_orchestrator as intraday_orchestrator_mod
+    import core.intraday_strategies.ema_momentum as ema_momentum_mod
+    import core.intraday_strategies.vwap_mr as vwap_mr_mod
+
+    intraday_orchestrator_mod.INTRADAY_CFG = config.INTRADAY
+    ema_momentum_mod.INTRADAY_CFG = config.INTRADAY
+    vwap_mr_mod.INTRADAY_CFG = config.INTRADAY
+
+
 def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
+    refresh_intraday_config_aliases()
+
     if args.vwap_zscore_entry is not None:
         config.INTRADAY.vwap_mr.zscore_entry = float(args.vwap_zscore_entry)
     if args.vwap_adx_max is not None:
@@ -1229,6 +1242,7 @@ def _run_backtest_cli(argv: list[str]) -> None:
         import config as _cfg
         importlib.reload(_cfg)
         globals()["config"] = _cfg
+        refresh_intraday_config_aliases()
 
     if args.tp_mode is not None:
         config.EXECUTION.take_profit_mode = args.tp_mode
