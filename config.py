@@ -477,6 +477,34 @@ class BBKeltnerSqueezeConfig:
 
 
 @dataclass
+class DonchianBreakoutConfig:
+    enabled: bool = True
+    lookback_bars: int = 48
+    use_close_channel: bool = True
+    allowed_regimes: Tuple[str, ...] = ("BullTrend", "VolatileTransition")
+    trend_filter: str = "vwap_or_ema50"
+    volume_lookback: int = 20
+    volume_multiple: float = 1.0
+    atr_period: int = 14
+    atr_mean_period: int = 20
+    atr_expansion_min: float = 1.0
+    atr_expansion_max: float = 3.0
+    confirmation_mode: str = "immediate_close"
+    retest_max_bars: int = 6
+    stop_mode: str = "atr_stop"
+    atr_stop_multiple: float = 1.5
+    stop_buffer_atr: float = 0.25
+    exit_mode: str = "atr_tp"
+    atr_tp_multiple: float = 2.5
+    position_size_pct: float = 0.03
+    enable_trailing_atr: bool = False
+    trailing_atr_multiple: float = 1.5
+    trail_after_atr_multiple: float = 1.0
+    max_hold_bars: int = 96
+    cooldown_bars_after_stop: int = 12
+
+
+@dataclass
 class IntradayConfig:
     use_intraday_orchestrator: bool = False
     default_strategy_mode: str = "orchestrated"
@@ -488,6 +516,7 @@ class IntradayConfig:
     vwap_mr: VWAPMRConfig = field(default_factory=VWAPMRConfig)
     ema_momentum: EMAMomentumConfig = field(default_factory=EMAMomentumConfig)
     bb_keltner_squeeze: BBKeltnerSqueezeConfig = field(default_factory=BBKeltnerSqueezeConfig)
+    donchian_breakout: DonchianBreakoutConfig = field(default_factory=DonchianBreakoutConfig)
 
     @property
     def bb_squeeze(self) -> BBKeltnerSqueezeConfig:

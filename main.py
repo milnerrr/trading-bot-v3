@@ -60,7 +60,7 @@ def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
     if raw is None:
         return None
     out = [s.strip().lower() for s in str(raw).split(",") if s.strip()]
-    valid = {"ema_momentum", "vwap_mr", "bb_squeeze"}
+    valid = {"ema_momentum", "vwap_mr", "bb_squeeze", "donchian_breakout"}
     bad = [s for s in out if s not in valid]
     if bad:
         raise ValueError(f"Unsupported strategy id(s) in --enabled-strategies: {', '.join(bad)}")
@@ -83,11 +83,13 @@ def refresh_intraday_config_aliases() -> None:
     """Refresh modules that cache ``config.INTRADAY`` via from-import aliases."""
     import core.intraday_orchestrator as intraday_orchestrator_mod
     import core.intraday_strategies.bb_squeeze as bb_squeeze_mod
+    import core.intraday_strategies.donchian_breakout as donchian_breakout_mod
     import core.intraday_strategies.ema_momentum as ema_momentum_mod
     import core.intraday_strategies.vwap_mr as vwap_mr_mod
 
     intraday_orchestrator_mod.INTRADAY_CFG = config.INTRADAY
     bb_squeeze_mod.INTRADAY_CFG = config.INTRADAY
+    donchian_breakout_mod.INTRADAY_CFG = config.INTRADAY
     ema_momentum_mod.INTRADAY_CFG = config.INTRADAY
     vwap_mr_mod.INTRADAY_CFG = config.INTRADAY
 
@@ -159,6 +161,36 @@ def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
         bb_cfg.trailing_atr_multiple = float(args.bb_trailing_atr_multiple)
     if args.bb_trail_after_atr_multiple is not None:
         bb_cfg.trail_after_atr_multiple = float(args.bb_trail_after_atr_multiple)
+
+    donchian_cfg = config.INTRADAY.donchian_breakout
+    if getattr(args, "donchian_lookback_bars", None) is not None:
+        donchian_cfg.lookback_bars = int(args.donchian_lookback_bars)
+    if getattr(args, "donchian_use_close_channel", None) is not None:
+        donchian_cfg.use_close_channel = parse_bool_cli_arg(args.donchian_use_close_channel)
+    if getattr(args, "donchian_volume_multiple", None) is not None:
+        donchian_cfg.volume_multiple = float(args.donchian_volume_multiple)
+    if getattr(args, "donchian_atr_expansion_min", None) is not None:
+        donchian_cfg.atr_expansion_min = float(args.donchian_atr_expansion_min)
+    if getattr(args, "donchian_atr_expansion_max", None) is not None:
+        donchian_cfg.atr_expansion_max = float(args.donchian_atr_expansion_max)
+    if getattr(args, "donchian_confirmation_mode", None) is not None:
+        donchian_cfg.confirmation_mode = str(args.donchian_confirmation_mode).strip().lower()
+    if getattr(args, "donchian_stop_mode", None) is not None:
+        donchian_cfg.stop_mode = str(args.donchian_stop_mode).strip().lower()
+    if getattr(args, "donchian_atr_stop_multiple", None) is not None:
+        donchian_cfg.atr_stop_multiple = float(args.donchian_atr_stop_multiple)
+    if getattr(args, "donchian_exit_mode", None) is not None:
+        donchian_cfg.exit_mode = str(args.donchian_exit_mode).strip().lower()
+    if getattr(args, "donchian_atr_tp_multiple", None) is not None:
+        donchian_cfg.atr_tp_multiple = float(args.donchian_atr_tp_multiple)
+    if getattr(args, "donchian_enable_trailing_atr", None) is not None:
+        donchian_cfg.enable_trailing_atr = parse_bool_cli_arg(args.donchian_enable_trailing_atr)
+    if getattr(args, "donchian_trailing_atr_multiple", None) is not None:
+        donchian_cfg.trailing_atr_multiple = float(args.donchian_trailing_atr_multiple)
+    if getattr(args, "donchian_max_hold_bars", None) is not None:
+        donchian_cfg.max_hold_bars = int(args.donchian_max_hold_bars)
+    if getattr(args, "donchian_cooldown_bars", None) is not None:
+        donchian_cfg.cooldown_bars_after_stop = int(args.donchian_cooldown_bars)
 
     enabled = parse_enabled_strategies_arg(args.enabled_strategies)
     if enabled is not None:
@@ -1255,7 +1287,7 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument(
         "--strategy",
         default=None,
-        choices=["orchestrated", "vwap_mr", "ema_momentum", "bb_squeeze", "all"],
+        choices=["orchestrated", "vwap_mr", "ema_momentum", "bb_squeeze", "donchian_breakout", "all"],
         help="Intraday strategy mode (discrete engine). Default: orchestrated when crypto preset active.",
     )
     parser.add_argument(
@@ -1304,10 +1336,46 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument("--bb-enable-trailing-atr", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
     parser.add_argument("--bb-trailing-atr-multiple", type=float, default=None)
     parser.add_argument("--bb-trail-after-atr-multiple", type=float, default=None)
+    parser.add_argument("--donchian-lookback-bars", type=int, default=None)
+    parser.add_argument(
+        "--donchian-use-close-channel",
+        choices=["true", "false"],
+        default=None,
+        help="Use closes instead of highs/lows for Donchian breakout channel.",
+    )
+    parser.add_argument("--donchian-volume-multiple", type=float, default=None)
+    parser.add_argument("--donchian-atr-expansion-min", type=float, default=None)
+    parser.add_argument("--donchian-atr-expansion-max", type=float, default=None)
+    parser.add_argument(
+        "--donchian-confirmation-mode",
+        choices=["immediate_close", "next_bar_hold", "retest_hold"],
+        default=None,
+    )
+    parser.add_argument(
+        "--donchian-stop-mode",
+        choices=["atr_stop", "breakout_level_stop", "donchian_mid_stop"],
+        default=None,
+    )
+    parser.add_argument("--donchian-atr-stop-multiple", type=float, default=None)
+    parser.add_argument(
+        "--donchian-exit-mode",
+        choices=["atr_tp", "trailing_atr", "donchian_mid_exit"],
+        default=None,
+    )
+    parser.add_argument("--donchian-atr-tp-multiple", type=float, default=None)
+    parser.add_argument(
+        "--donchian-enable-trailing-atr",
+        choices=["true", "false"],
+        default=None,
+        help="Enable/disable Donchian ATR trailing stop metadata.",
+    )
+    parser.add_argument("--donchian-trailing-atr-multiple", type=float, default=None)
+    parser.add_argument("--donchian-max-hold-bars", type=int, default=None)
+    parser.add_argument("--donchian-cooldown-bars", type=int, default=None)
     parser.add_argument(
         "--enabled-strategies",
         default=None,
-        help="Comma-separated strategy ids for orchestrated runs (ema_momentum,vwap_mr,bb_squeeze).",
+        help="Comma-separated strategy ids for orchestrated runs (ema_momentum,vwap_mr,bb_squeeze,donchian_breakout).",
     )
     args = parser.parse_args(argv)
 

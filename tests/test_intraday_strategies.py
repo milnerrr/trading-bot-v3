@@ -69,6 +69,8 @@ def test_strategy_config_defaults_loaded():
     assert config.INTRADAY.ema_momentum.atr_tp_multiple == pytest.approx(1.0)
     assert config.INTRADAY.bb_keltner_squeeze.bb_period == 20
     assert config.INTRADAY.bb_keltner_squeeze.atr_tp_multiple == pytest.approx(2.0)
+    assert config.INTRADAY.donchian_breakout.lookback_bars == 48
+    assert config.INTRADAY.donchian_breakout.atr_tp_multiple == pytest.approx(2.5)
 
 
 def test_vwap_mr_blocks_signal_when_tp_edge_below_fee_gate(monkeypatch: pytest.MonkeyPatch):
@@ -315,6 +317,24 @@ def test_orchestrated_bull_regime_includes_bb_when_enabled(monkeypatch: pytest.M
     assert [s.strategy_name for s in out] == ["ema_momentum", "bb_keltner_squeeze"]
 
 
+def test_orchestrated_bull_regime_includes_donchian_when_enabled(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["donchian_breakout"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.BULL_TREND)
+    monkeypatch.setattr(
+        orch._donchian,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("donchian_breakout"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["donchian_breakout"]
+
+
 def test_orchestrated_volatile_regime_includes_bb_with_size_haircut(monkeypatch: pytest.MonkeyPatch):
     bars = _trend_bars(120, up=True)
     orch = IntradayOrchestrator(
@@ -335,6 +355,26 @@ def test_orchestrated_volatile_regime_includes_bb_with_size_haircut(monkeypatch:
     assert out[0].metadata["orchestrator_size_multiplier"] == pytest.approx(0.5)
 
 
+def test_orchestrated_volatile_regime_includes_donchian_with_size_haircut(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["donchian_breakout"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.VOLATILE_TRANSITION)
+    monkeypatch.setattr(
+        orch._donchian,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("donchian_breakout", pct=0.1),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["donchian_breakout"]
+    assert out[0].position_size_pct == pytest.approx(0.05)
+    assert out[0].metadata["orchestrator_size_multiplier"] == pytest.approx(0.5)
+
+
 def test_orchestrated_range_crab_does_not_include_bb(monkeypatch: pytest.MonkeyPatch):
     bars = _trend_bars(120, up=True)
     orch = IntradayOrchestrator(
@@ -347,6 +387,25 @@ def test_orchestrated_range_crab_does_not_include_bb(monkeypatch: pytest.MonkeyP
         orch._bb,
         "evaluate",
         lambda *_args, **_kwargs: _intraday_test_signal("bb_keltner_squeeze"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["vwap_mr"]
+
+
+def test_orchestrated_range_crab_does_not_include_donchian(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["vwap_mr", "donchian_breakout"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.RANGE_CRAB)
+    monkeypatch.setattr(orch._vwap, "evaluate", lambda *_args, **_kwargs: _intraday_test_signal("vwap_mr"))
+    monkeypatch.setattr(
+        orch._donchian,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("donchian_breakout"),
     )
 
     out = orch.generate_signals("BTC/USD", bars)
@@ -371,3 +430,22 @@ def test_enabled_strategies_bb_squeeze_isolates_bb(monkeypatch: pytest.MonkeyPat
     out = orch.generate_signals("BTC/USD", bars)
 
     assert [s.strategy_name for s in out] == ["bb_keltner_squeeze"]
+
+
+def test_strategy_filter_donchian_returns_only_donchian(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="donchian_breakout",
+        enabled_strategies=[],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.BULL_TREND)
+    monkeypatch.setattr(orch._ema, "evaluate", lambda *_args, **_kwargs: _intraday_test_signal("ema_momentum"))
+    monkeypatch.setattr(
+        orch._donchian,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("donchian_breakout"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["donchian_breakout"]

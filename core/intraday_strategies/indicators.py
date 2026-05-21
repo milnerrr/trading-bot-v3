@@ -68,6 +68,30 @@ def keltner_channel(
     )
 
 
+def donchian_channel(
+    high: pd.Series,
+    low: pd.Series,
+    close: pd.Series,
+    period: int,
+    *,
+    use_close: bool = True,
+) -> pd.DataFrame:
+    """Prior-bar Donchian channel; current bar is excluded from rolling extrema."""
+    window = max(1, int(period))
+    upper_source = close if use_close else high
+    lower_source = close if use_close else low
+    upper = upper_source.rolling(window, min_periods=window).max().shift(1)
+    lower = lower_source.rolling(window, min_periods=window).min().shift(1)
+    return pd.DataFrame(
+        {
+            "donchian_high": upper,
+            "donchian_low": lower,
+            "donchian_mid": (upper + lower) / 2.0,
+        },
+        index=close.index,
+    )
+
+
 def rolling_vwap_24h(df: pd.DataFrame) -> pd.Series:
     """Rolling 24h VWAP on intraday bars (crypto default)."""
     c = col(df, "close")

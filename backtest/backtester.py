@@ -1441,9 +1441,14 @@ class AllocationBacktester:
                 winners = pd.DataFrame()
                 losers = pd.DataFrame()
             avg_trade_net = net_pnl / float(len(trades_df)) if len(trades_df) else 0.0
+            fee_drag_ratio = fees / abs(gross_pnl) if abs(gross_pnl) > 1e-9 else 0.0
             run_meta["strategy_quality"] = {
+                "commission_pct": float(self.commission_pct),
+                "required_edge_pct": float(self.commission_pct) * 2.0 * float(config.RISK.min_expected_edge_vs_fees),
+                "final_equity": float(eq_df["equity"].iloc[-1]) if "equity" in eq_df.columns and len(eq_df) else 0.0,
                 "gross_pnl": gross_pnl,
                 "fees": fees,
+                "fee_drag_ratio": fee_drag_ratio,
                 "net_pnl": net_pnl,
                 "trade_count": int(len(trades_df)),
                 "net_win_rate": float((trades_df["net_pnl"] > 0).mean()) if "net_pnl" in trades_df.columns and len(trades_df) else 0.0,

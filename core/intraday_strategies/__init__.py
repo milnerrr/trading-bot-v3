@@ -6,6 +6,7 @@ from core.intraday_strategies.context import (
     OpenPositionState,
     StrategyContext,
 )
+from core.intraday_strategies.donchian_breakout import DonchianBreakoutStrategy
 from core.intraday_strategies.metadata import (
     REQUIRED_METADATA_KEYS,
     build_intraday_metadata,
@@ -15,6 +16,7 @@ from core.intraday_strategies.protocol import IntradayStrategy
 
 __all__ = [
     "CooldownState",
+    "DonchianBreakoutStrategy",
     "FeeAssumptions",
     "IntradayStrategy",
     "OpenPositionState",

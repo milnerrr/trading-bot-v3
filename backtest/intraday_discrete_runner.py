@@ -179,6 +179,7 @@ def run_intraday_discrete_walk_forward(
             "bb_keltner_squeeze": int(
                 getattr(config.INTRADAY.bb_keltner_squeeze, "cooldown_bars_after_stop", 12)
             ),
+            "donchian_breakout": int(getattr(config.INTRADAY.donchian_breakout, "cooldown_bars_after_stop", 12)),
         },
         min_expected_edge_vs_fees=float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5)),
         same_bar_exit_policy=str(getattr(config.INTRADAY, "same_bar_exit_policy", "conservative")),
