@@ -67,6 +67,18 @@ def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
     return out
 
 
+def parse_bool_cli_arg(raw: Any) -> bool:
+    """Accept bare boolean flags and explicit true/false values from sweep scripts."""
+    if isinstance(raw, bool):
+        return raw
+    val = str(raw).strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected true/false value, got {raw!r}")
+
+
 def refresh_intraday_config_aliases() -> None:
     """Refresh modules that cache ``config.INTRADAY`` via from-import aliases."""
     import core.intraday_orchestrator as intraday_orchestrator_mod
@@ -1286,10 +1298,10 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument("--bb-atr-tp-multiple", type=float, default=None)
     parser.add_argument("--bb-cooldown-bars", type=int, default=None)
     parser.add_argument("--bb-max-hold-bars", type=int, default=None)
-    parser.add_argument("--bb-require-close-above-prior-high", action="store_true")
-    parser.add_argument("--bb-require-middle-slope-positive", action="store_true")
-    parser.add_argument("--bb-require-price-above-vwap", action="store_true")
-    parser.add_argument("--bb-enable-trailing-atr", action="store_true")
+    parser.add_argument("--bb-require-close-above-prior-high", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
+    parser.add_argument("--bb-require-middle-slope-positive", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
+    parser.add_argument("--bb-require-price-above-vwap", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
+    parser.add_argument("--bb-enable-trailing-atr", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
     parser.add_argument("--bb-trailing-atr-multiple", type=float, default=None)
     parser.add_argument("--bb-trail-after-atr-multiple", type=float, default=None)
     parser.add_argument(

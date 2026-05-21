@@ -8,7 +8,12 @@ from types import SimpleNamespace
 
 import config
 import pytest
-from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg, refresh_intraday_config_aliases
+from main import (
+    apply_intraday_cli_overrides,
+    parse_bool_cli_arg,
+    parse_enabled_strategies_arg,
+    refresh_intraday_config_aliases,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +129,12 @@ def test_parse_enabled_strategies_arg_rejects_invalid_strategy():
 
 def test_parse_enabled_strategies_arg_accepts_bb_squeeze():
     assert parse_enabled_strategies_arg("ema_momentum,bb_squeeze") == ["ema_momentum", "bb_squeeze"]
+
+
+def test_parse_bool_cli_arg_accepts_bare_and_explicit_values():
+    assert parse_bool_cli_arg(True) is True
+    assert parse_bool_cli_arg("true") is True
+    assert parse_bool_cli_arg("false") is False
 
 
 def test_refresh_intraday_config_aliases_updates_strategy_modules(monkeypatch):
