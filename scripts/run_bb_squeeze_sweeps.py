@@ -84,7 +84,7 @@ FIELDNAMES = [
 ]
 
 
-def _runs() -> List[Tuple[str, Dict[str, Any], List[str]]]:
+def _round1_runs() -> List[Tuple[str, Dict[str, Any], List[str]]]:
     runs: List[Tuple[str, Dict[str, Any], List[str]]] = [
         ("baseline", {}, []),
     ]
@@ -100,6 +100,32 @@ def _runs() -> List[Tuple[str, Dict[str, Any], List[str]]]:
         for value in values:
             runs.append((name, {name: value}, [flag, str(value)]))
     return runs
+
+
+def _kc_tp_runs() -> List[Tuple[str, Dict[str, Any], List[str]]]:
+    runs: List[Tuple[str, Dict[str, Any], List[str]]] = []
+    for kc_value in (1.75, 2.0):
+        for tp_value in (2.5, 3.0):
+            params = {"kc_atr_multiple": kc_value, "atr_tp_multiple": tp_value}
+            runs.append(
+                (
+                    "combined_kc_tp",
+                    params,
+                    [
+                        "--kc-atr-multiple",
+                        str(kc_value),
+                        "--bb-atr-tp-multiple",
+                        str(tp_value),
+                    ],
+                )
+            )
+    return runs
+
+
+def _runs(suite: str) -> List[Tuple[str, Dict[str, Any], List[str]]]:
+    if suite == "kc-tp":
+        return _kc_tp_runs()
+    return _round1_runs()
 
 
 def _latest_output_dir() -> str:
@@ -183,12 +209,13 @@ def _write_results(rows: Iterable[Dict[str, Any]]) -> None:
 
 def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(description="Run BB squeeze development-window sweeps.")
+    parser.add_argument("--suite", choices=["round1", "kc-tp"], default="round1")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--start-index", type=int, default=0)
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args(argv)
 
-    all_runs = _runs()
+    all_runs = _runs(args.suite)
     selected = all_runs[max(0, args.start_index):]
     if args.limit > 0:
         selected = selected[: args.limit]
