@@ -67,7 +67,7 @@ def compute_raw_hmm_features(ohlcv: pd.DataFrame) -> pd.DataFrame:
         if need not in colmap:
             raise KeyError(f"OHLCV must include column {need!r}; got {list(ohlcv.columns)}")
 
-    o = ohlcv[colmap["open"]].astype(float)
+    ohlcv[colmap["open"]].astype(float)
     h = ohlcv[colmap["high"]].astype(float)
     low = ohlcv[colmap["low"]].astype(float)
     c = ohlcv[colmap["close"]].astype(float)

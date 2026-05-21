@@ -19,11 +19,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from alpaca.trading.enums import OrderSide, OrderStatus, OrderType, TimeInForce
+from alpaca.trading.enums import OrderStatus, OrderType, TimeInForce
 from alpaca.trading.requests import (
-    LimitOrderRequest,
     MarketOrderRequest,
-    StopOrderRequest,
 )
 
 import config

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
@@ -82,16 +81,41 @@ class MonitoringLogger:
         lg.addHandler(handler)
         return lg
 
-    def log_main(self, message: str, ctx: MonitoringContext, *, level: int = logging.INFO, event_payload: Optional[Dict[str, Any]] = None) -> None:
+    def log_main(
+        self,
+        message: str,
+        ctx: MonitoringContext,
+        *,
+        level: int = logging.INFO,
+        event_payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.loggers["main"].log(level, message, extra=self._extra(ctx, event_payload))
 
-    def log_trade(self, message: str, ctx: MonitoringContext, *, event_payload: Optional[Dict[str, Any]] = None) -> None:
+    def log_trade(
+        self,
+        message: str,
+        ctx: MonitoringContext,
+        *,
+        event_payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.loggers["trades"].info(message, extra=self._extra(ctx, event_payload))
 
-    def log_alert(self, message: str, ctx: MonitoringContext, *, event_payload: Optional[Dict[str, Any]] = None) -> None:
+    def log_alert(
+        self,
+        message: str,
+        ctx: MonitoringContext,
+        *,
+        event_payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.loggers["alerts"].warning(message, extra=self._extra(ctx, event_payload))
 
-    def log_regime(self, message: str, ctx: MonitoringContext, *, event_payload: Optional[Dict[str, Any]] = None) -> None:
+    def log_regime(
+        self,
+        message: str,
+        ctx: MonitoringContext,
+        *,
+        event_payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.loggers["regime"].info(message, extra=self._extra(ctx, event_payload))
 
     def cleanup_old_logs(self) -> None:
@@ -110,4 +134,3 @@ class MonitoringLogger:
         if event_payload:
             out["event_payload"] = event_payload
         return out
-

@@ -15,5 +15,6 @@ apscheduler
 pytz
 discord-webhook
 pytest
+flake8
 requests
 streamlit

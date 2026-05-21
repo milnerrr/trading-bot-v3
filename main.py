@@ -20,13 +20,11 @@ import pandas as pd
 from ta.volatility import AverageTrueRange
 
 import config
-from backtest.backtester import AllocationBacktester, print_backtest_header
-from backtest.stress_test import StressTester
 from broker.alpaca_client import AlpacaClient
 from broker.order_executor import BrokerOrderExecutor
 from broker.position_manager import BrokerPositionManager
 from core.intraday_orchestrator import IntradayOrchestrator
-from core.regime_strategies import Direction, StrategyOrchestrator
+from core.regime_strategies import StrategyOrchestrator
 from data.feature_engineering import build_hmm_feature_matrix, dropna_features_and_return
 from data.market_data import MarketDataClient
 from hmm_engine import VolatilityHmmEngine
@@ -197,7 +195,8 @@ def setup_logging() -> None:
     sh.setFormatter(formatter)
     root.addHandler(sh)
 
-    fh = logging.FileHandler(os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"), encoding="utf-8")
+    log_path = os.path.join(LOG_DIR, f"bot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
+    fh = logging.FileHandler(log_path, encoding="utf-8")
     fh.setFormatter(formatter)
     root.addHandler(fh)
 
@@ -249,8 +248,17 @@ class TradingSystem:
     def startup(self) -> None:
         logger.info("1) Loading config, connecting to Alpaca, verifying account")
         account = self.alpaca.get_account()
-        logger.info("Account verified: status=%s equity=%s buying_power=%s", account.status, account.equity, account.buying_power)
-        self.monitoring_logger.log_main("account_verified", self._monitoring_context(), event_payload={"status": str(account.status)})
+        logger.info(
+            "Account verified: status=%s equity=%s buying_power=%s",
+            account.status,
+            account.equity,
+            account.buying_power,
+        )
+        self.monitoring_logger.log_main(
+            "account_verified",
+            self._monitoring_context(),
+            event_payload={"status": str(account.status)},
+        )
 
         logger.info("2) Checking market hours")
         if getattr(config, "USE_EQUITY_SESSION_CLOCK", True):
@@ -307,11 +315,18 @@ class TradingSystem:
                 logger.error("Unhandled runtime error: %s", exc)
                 logger.error(traceback.format_exc())
                 self._save_state_snapshot()
-                self.monitoring_logger.log_alert("unhandled_runtime_exception", self._monitoring_context(), event_payload={"error": str(exc)})
+                self.monitoring_logger.log_alert(
+                    "unhandled_runtime_exception",
+                    self._monitoring_context(),
+                    event_payload={"error": str(exc)},
+                )
                 brief = f"{type(exc).__name__}: {exc!s}"
                 if len(brief) > 1800:
                     brief = brief[:1800] + "…"
-                self.notifier.notify_kill_switch(f"Unhandled runtime exception — {brief}", self.trade_logger.get_daily_pnl())
+                self.notifier.notify_kill_switch(
+                    f"Unhandled runtime exception — {brief}",
+                    self.trade_logger.get_daily_pnl(),
+                )
 
     def shutdown(self, reason: str) -> None:
         logger.info("Shutdown initiated: %s", reason)
@@ -376,7 +391,11 @@ class TradingSystem:
 
             approved_signal = decision.modified_signal
             if decision.modifications:
-                assessment_logger.info("symbol=%s decision=MODIFIED mods=%s", sig.symbol, "|".join(decision.modifications))
+                assessment_logger.info(
+                    "symbol=%s decision=MODIFIED mods=%s",
+                    sig.symbol,
+                    "|".join(decision.modifications),
+                )
                 self.monitoring_logger.log_trade(
                     "signal_modified",
                     self._monitoring_context(),
@@ -1017,7 +1036,11 @@ class TradingSystem:
             float(getattr(bar, "volume", 0.0)),
         ]
         self.bar_history[symbol] = df.sort_index().tail(5000)
-        self.position_manager.update_position_mark(symbol, float(getattr(bar, "close", 0.0)), getattr(self.current_regime_state, "label", None))
+        self.position_manager.update_position_mark(
+            symbol,
+            float(getattr(bar, "close", 0.0)),
+            getattr(self.current_regime_state, "label", None),
+        )
 
     def _save_state_snapshot(self) -> None:
         payload = {
@@ -1025,7 +1048,11 @@ class TradingSystem:
             "dry_run": self.dry_run,
             "pause_signals": self.pause_signals,
             "peak_equity": float(self._persisted_peak_equity),
-            "hmm_last_closed_bar_ts": self._hmm_last_closed_bar_ts.isoformat() if self._hmm_last_closed_bar_ts is not None else None,
+            "hmm_last_closed_bar_ts": (
+                self._hmm_last_closed_bar_ts.isoformat()
+                if self._hmm_last_closed_bar_ts is not None
+                else None
+            ),
             "current_regime": asdict(self.current_regime_state) if self.current_regime_state is not None else None,
             "positions": {k: asdict(v) for k, v in self.position_manager.positions.items()},
             "circuit_breakers": self.risk_manager.circuit_breaker.get_history(),
@@ -1298,8 +1325,20 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument("--bb-atr-tp-multiple", type=float, default=None)
     parser.add_argument("--bb-cooldown-bars", type=int, default=None)
     parser.add_argument("--bb-max-hold-bars", type=int, default=None)
-    parser.add_argument("--bb-require-close-above-prior-high", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
-    parser.add_argument("--bb-require-middle-slope-positive", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
+    parser.add_argument(
+        "--bb-require-close-above-prior-high",
+        nargs="?",
+        const=True,
+        default=False,
+        type=parse_bool_cli_arg,
+    )
+    parser.add_argument(
+        "--bb-require-middle-slope-positive",
+        nargs="?",
+        const=True,
+        default=False,
+        type=parse_bool_cli_arg,
+    )
     parser.add_argument("--bb-require-price-above-vwap", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
     parser.add_argument("--bb-enable-trailing-atr", nargs="?", const=True, default=False, type=parse_bool_cli_arg)
     parser.add_argument("--bb-trailing-atr-multiple", type=float, default=None)
@@ -1369,7 +1408,11 @@ def _run_backtest_cli(argv: list[str]) -> None:
         return AllocationBacktester(**kw)
 
     if len(symbols) > 1:
-        logger.info("Multi-symbol backtest: %d symbols (%s) — running each independently", len(symbols), ",".join(symbols))
+        logger.info(
+            "Multi-symbol backtest: %d symbols (%s) — running each independently",
+            len(symbols),
+            ",".join(symbols),
+        )
 
     last_failure: Optional[Exception] = None
     for sym in symbols:

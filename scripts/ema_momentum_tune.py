@@ -192,7 +192,13 @@ def run_backtest(*, start: str, end: str, params: EmaParams, env: Dict[str, str]
     subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, check=True)
     log_dir = _latest_log_dir(before)
     metrics, attribution, regime_pnl = _parse_run(log_dir)
-    return RunResult(params=params, output_dir=str(log_dir), metrics=metrics, attribution=attribution, regime_pnl=regime_pnl)
+    return RunResult(
+        params=params,
+        output_dir=str(log_dir),
+        metrics=metrics,
+        attribution=attribution,
+        regime_pnl=regime_pnl,
+    )
 
 
 def main() -> None:
@@ -235,7 +241,6 @@ def main() -> None:
 
     if args.phase == "all-one-factor":
         for sub in ("baseline", "adx", "volume", "tp", "stop", "cooldown", "bear"):
-            sub_args = argparse.Namespace(**{**vars(args), "phase": sub, "reset": sub == "baseline"})
             argv = [
                 sys.executable,
                 str(Path(__file__).resolve()),

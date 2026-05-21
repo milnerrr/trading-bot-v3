@@ -49,18 +49,18 @@ def classify_raw_regime(
     if bars_5m is None or len(bars_5m) < cfg.min_bars:
         return FastRegimeName.NEUTRAL
 
-    h = col(bars_5m, "high")
-    l = col(bars_5m, "low")
-    c = col(bars_5m, "close")
-    adx_val = float(calc_adx(h, l, c, 14).iloc[-1])
-    atr_series = calc_atr(h, l, c, 14)
+    high = col(bars_5m, "high")
+    low = col(bars_5m, "low")
+    close = col(bars_5m, "close")
+    adx_val = float(calc_adx(high, low, close, 14).iloc[-1])
+    atr_series = calc_atr(high, low, close, 14)
     atr_now = float(atr_series.iloc[-1])
     atr_mean = float(atr_series.rolling(20, min_periods=20).mean().iloc[-1])
     if not (atr_mean > 0):
         return FastRegimeName.NEUTRAL
 
     vwap = rolling_vwap_24h(bars_5m)
-    px = float(c.iloc[-1])
+    px = float(close.iloc[-1])
     vwap_now = float(vwap.iloc[-1])
 
     if atr_now > cfg.atr_volatile_mult * atr_mean:

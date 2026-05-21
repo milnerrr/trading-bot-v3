@@ -118,7 +118,7 @@ def passes_dip_gate(
         return False, info
 
     px = float(c.iloc[-1])
-    rolling_high = float(h.iloc[-int(em.dip_lookback_bars) :].max())
+    rolling_high = float(h.iloc[-int(em.dip_lookback_bars):].max())
     pullback = rolling_high - px
     required = float(em.dip_atr_mult) * float(atr)
     info.update(

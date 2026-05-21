@@ -14,10 +14,9 @@ We synthesise data so the tests don't hit Alpaca.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -25,9 +24,9 @@ import pytest
 
 pytest.importorskip("hmmlearn")
 
-import config
-from backtest.backtester import AllocationBacktester
-from backtest.risk_rejection_log import RISK_REJECTION_LOG_COLUMNS
+import config  # noqa: E402
+from backtest.backtester import AllocationBacktester  # noqa: E402
+from backtest.risk_rejection_log import RISK_REJECTION_LOG_COLUMNS  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -152,7 +151,14 @@ def test_intraday_strategy_only_sees_bars_up_to_t(monkeypatch):
             df = bars.get(sym)
             if df is not None and len(df):
                 seen_last_ts.append(pd.Timestamp(df.index[-1]))
-        return real_generate(self, symbols, bars, regime_state, is_flickering, current_allocations_pct=current_allocations_pct)
+        return real_generate(
+            self,
+            symbols,
+            bars,
+            regime_state,
+            is_flickering,
+            current_allocations_pct=current_allocations_pct,
+        )
 
     real_generate = rs_mod.StrategyOrchestrator.generate_signals
     monkeypatch.setattr(rs_mod.StrategyOrchestrator, "generate_signals", spy_generate)
@@ -298,7 +304,14 @@ def test_5m_path_uses_5min_indicators_not_daily(monkeypatch):
             df = bars.get(sym)
             if df is not None and len(df):
                 seen_last_close.append((pd.Timestamp(df.index[-1]), float(df["close"].iloc[-1])))
-        return real_generate(self, symbols, bars, regime_state, is_flickering, current_allocations_pct=current_allocations_pct)
+        return real_generate(
+            self,
+            symbols,
+            bars,
+            regime_state,
+            is_flickering,
+            current_allocations_pct=current_allocations_pct,
+        )
 
     monkeypatch.setattr(rs_mod.StrategyOrchestrator, "generate_signals", spy)
 

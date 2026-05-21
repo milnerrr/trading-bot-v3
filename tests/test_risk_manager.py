@@ -244,7 +244,7 @@ def test_crypto_btc_60usd_notional_passes_min_order_checks(monkeypatch):
                 position_size_pct=0.03,
                 leverage=1.0,
             ),
-                _state(equity=2000.0, cash=2000.0, buying_power=2000.0, peak_equity=2000.0),
+            _state(equity=2000.0, cash=2000.0, buying_power=2000.0, peak_equity=2000.0),
         )
         assert decision.approved is True, f"{price} rejected: {decision.rejection_reason}"
         assert round(float(decision.modified_signal.qty), 6) == expected_qty_6dp
@@ -291,4 +291,3 @@ def test_round_crypto_qty_floors_instead_of_rounding_up():
     rounded_qty = round_crypto_qty(raw_qty, precision=9)
     assert rounded_qty == 0.123456789
     assert rounded_qty <= raw_qty
-

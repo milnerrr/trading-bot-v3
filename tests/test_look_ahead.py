@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 
 pytest.importorskip("hmmlearn")
-from hmmlearn.hmm import GaussianHMM
+from hmmlearn.hmm import GaussianHMM  # noqa: E402
 
-from hmm_engine import VolatilityHmmEngine, predict_regime_filtered
+from hmm_engine import VolatilityHmmEngine, predict_regime_filtered  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -50,4 +50,3 @@ def test_prefix_consistency_middle_window(trained_engine_and_xy):
     preds_prefix = predict_regime_filtered(model, full_data[: mid + 1])
     preds_full = predict_regime_filtered(model, full_data)
     assert preds_prefix[-1] == preds_full[mid]
-

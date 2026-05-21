@@ -740,6 +740,8 @@ class RiskManager:
             low_vol_regime = bucket == "low_vol"
 
         if low_vol_regime:
-            return min(float(getattr(signal_out, "leverage", config.RISK.max_leverage)), float(config.RISK.max_leverage))
+            return min(
+                float(getattr(signal_out, "leverage", config.RISK.max_leverage)),
+                float(config.RISK.max_leverage),
+            )
         return float(config.RISK.default_leverage)
-

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 from ta.momentum import RSIIndicator
-from ta.trend import ADXIndicator, EMAIndicator, MACD
+from ta.trend import ADXIndicator, EMAIndicator
 from ta.volatility import AverageTrueRange, BollingerBands
 
 
@@ -86,12 +86,12 @@ def z_score(close: pd.Series, window: int = 20) -> pd.Series:
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
-    o = col(df, "open").resample(rule).first()
-    h = col(df, "high").resample(rule).max()
-    l = col(df, "low").resample(rule).min()
-    c = col(df, "close").resample(rule).last()
-    v = col(df, "volume").resample(rule).sum()
-    out = pd.DataFrame({"open": o, "high": h, "low": l, "close": c, "volume": v})
+    open_ = col(df, "open").resample(rule).first()
+    high = col(df, "high").resample(rule).max()
+    low = col(df, "low").resample(rule).min()
+    close = col(df, "close").resample(rule).last()
+    volume = col(df, "volume").resample(rule).sum()
+    out = pd.DataFrame({"open": open_, "high": high, "low": low, "close": close, "volume": volume})
     return out.dropna(how="any")
 
 
