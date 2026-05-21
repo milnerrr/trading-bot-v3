@@ -24,6 +24,23 @@ def _args(**overrides) -> argparse.Namespace:
         "ema_atr_tp_multiple": None,
         "ema_cooldown_bars": None,
         "ema_allow_bear_bounce": None,
+        "bb_period": None,
+        "bb_stddev": None,
+        "kc_period": None,
+        "kc_atr_multiple": None,
+        "bb_rsi_min": None,
+        "bb_volume_multiple": None,
+        "bb_min_atr_pct": None,
+        "bb_atr_stop_multiple": None,
+        "bb_atr_tp_multiple": None,
+        "bb_cooldown_bars": None,
+        "bb_max_hold_bars": None,
+        "bb_require_close_above_prior_high": False,
+        "bb_require_middle_slope_positive": False,
+        "bb_require_price_above_vwap": False,
+        "bb_enable_trailing_atr": False,
+        "bb_trailing_atr_multiple": None,
+        "bb_trail_after_atr_multiple": None,
         "enabled_strategies": None,
     }
     base.update(overrides)
@@ -63,6 +80,29 @@ def test_apply_intraday_cli_overrides_ema_allow_bear_bounce():
     assert config.INTRADAY.ema_momentum.allow_bear_bounce is True
 
 
+def test_apply_intraday_cli_overrides_updates_bb_config():
+    args = _args(
+        bb_atr_tp_multiple=2.5,
+        bb_volume_multiple=1.5,
+        bb_rsi_min=55.0,
+        bb_enable_trailing_atr=True,
+        bb_max_hold_bars=24,
+        bb_trailing_atr_multiple=1.25,
+        bb_trail_after_atr_multiple=0.75,
+        enabled_strategies="bb_squeeze",
+    )
+    apply_intraday_cli_overrides(args)
+
+    assert config.INTRADAY.bb_keltner_squeeze.atr_tp_multiple == 2.5
+    assert config.INTRADAY.bb_keltner_squeeze.volume_multiple == 1.5
+    assert config.INTRADAY.bb_keltner_squeeze.rsi_min == 55.0
+    assert config.INTRADAY.bb_keltner_squeeze.enable_trailing_atr is True
+    assert config.INTRADAY.bb_keltner_squeeze.max_hold_bars == 24
+    assert config.INTRADAY.bb_keltner_squeeze.trailing_atr_multiple == 1.25
+    assert config.INTRADAY.bb_keltner_squeeze.trail_after_atr_multiple == 0.75
+    assert config.INTRADAY.enabled_strategies == ("bb_squeeze",)
+
+
 def test_parse_enabled_strategies_arg_rejects_invalid_strategy():
     try:
         parse_enabled_strategies_arg("ema_momentum,invalid")
@@ -72,8 +112,13 @@ def test_parse_enabled_strategies_arg_rejects_invalid_strategy():
         raise AssertionError("expected ValueError for unsupported enabled strategy")
 
 
+def test_parse_enabled_strategies_arg_accepts_bb_squeeze():
+    assert parse_enabled_strategies_arg("ema_momentum,bb_squeeze") == ["ema_momentum", "bb_squeeze"]
+
+
 def test_refresh_intraday_config_aliases_updates_strategy_modules(monkeypatch):
     import core.intraday_orchestrator as intraday_orchestrator_mod
+    import core.intraday_strategies.bb_squeeze as bb_squeeze_mod
     import core.intraday_strategies.ema_momentum as ema_momentum_mod
     import core.intraday_strategies.vwap_mr as vwap_mr_mod
 
@@ -81,11 +126,13 @@ def test_refresh_intraday_config_aliases_updates_strategy_modules(monkeypatch):
         enabled_strategies=("vwap_mr",),
         vwap_mr=SimpleNamespace(enabled=True),
         ema_momentum=SimpleNamespace(enabled=True),
+        bb_keltner_squeeze=SimpleNamespace(enabled=True),
     )
     monkeypatch.setattr(config, "INTRADAY", sentinel)
 
     refresh_intraday_config_aliases()
 
     assert intraday_orchestrator_mod.INTRADAY_CFG is sentinel
+    assert bb_squeeze_mod.INTRADAY_CFG is sentinel
     assert vwap_mr_mod.INTRADAY_CFG is sentinel
     assert ema_momentum_mod.INTRADAY_CFG is sentinel

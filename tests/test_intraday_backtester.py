@@ -412,6 +412,11 @@ def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
                         "signal_emitted": 3,
                         "risk_approved": 2,
                         "executed": 1,
+                    },
+                    "bb_keltner_squeeze": {
+                        "bars_checked": 12,
+                        "squeeze_release_pass": 2,
+                        "time_stop_hit": 1,
                     }
                 },
             },
@@ -447,6 +452,7 @@ def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
     assert meta["discrete_engine"]["risk_rejected"]["exposure_limit"] == 1
     assert "strategy_diagnostics" in meta
     assert meta["strategy_diagnostics"]["ema_momentum"]["bars_checked"] == 10
+    assert meta["strategy_diagnostics"]["bb_keltner_squeeze"]["time_stop_hit"] == 1
     assert "strategy_quality" in meta
     csv_path = Path(result.output_dir) / "risk_rejection_log.csv"
     assert csv_path.exists()
@@ -467,6 +473,7 @@ def test_run_metadata_includes_discrete_rejections(monkeypatch, tmp_path):
         "pass_rate_from_prior",
         "pass_rate_from_bars",
     ]
+    assert "bb_keltner_squeeze" in set(attrib["strategy_id"])
 
 
 def test_discrete_run_writes_header_only_risk_rejection_log_when_empty(monkeypatch, tmp_path):

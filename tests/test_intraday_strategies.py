@@ -67,6 +67,8 @@ def test_strategy_config_defaults_loaded():
     assert config.INTRADAY.vwap_mr.tp_mode == "vwap"
     assert config.INTRADAY.ema_momentum.ema_fast == 9
     assert config.INTRADAY.ema_momentum.atr_tp_multiple == pytest.approx(1.0)
+    assert config.INTRADAY.bb_keltner_squeeze.bb_period == 20
+    assert config.INTRADAY.bb_keltner_squeeze.atr_tp_multiple == pytest.approx(2.0)
 
 
 def test_vwap_mr_blocks_signal_when_tp_edge_below_fee_gate(monkeypatch: pytest.MonkeyPatch):
@@ -260,3 +262,110 @@ def test_orchestrated_enabled_strategies_excludes_disabled_strategy(monkeypatch:
     monkeypatch.setattr(orch._ema, "evaluate", lambda *_args, **_kwargs: _signal("ema_momentum"))
     out = orch.generate_signals("BTC/USD", bars)
     assert [s.strategy_name for s in out] == ["ema_momentum"]
+
+
+def _intraday_test_signal(name: str, *, pct: float = 0.1) -> Signal:
+    return Signal(
+        symbol="BTC/USD",
+        direction=Direction.LONG,
+        confidence=0.8,
+        entry_price=100.0,
+        stop_loss=99.0,
+        take_profit=101.0,
+        position_size_pct=pct,
+        leverage=1.0,
+        regime_id=0,
+        regime_name="TEST",
+        regime_probability=0.8,
+        timestamp=pd.Timestamp("2026-01-01", tz="UTC").to_pydatetime(),
+        reasoning=name,
+        strategy_name=name,
+        metadata={"intraday_strategy_id": name},
+    )
+
+
+def _patch_fast_regime(monkeypatch: pytest.MonkeyPatch, orch: IntradayOrchestrator, regime: FastRegimeName) -> None:
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(
+        active=SimpleNamespace(value=regime.value),
+        raw=SimpleNamespace(value=regime.value),
+    )
+    monkeypatch.setattr(orch.fast, "update", lambda *_args, **_kwargs: state)
+
+
+def test_orchestrated_bull_regime_includes_bb_when_enabled(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["ema_momentum", "bb_squeeze"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.BULL_TREND)
+    monkeypatch.setattr(orch._ema, "evaluate", lambda *_args, **_kwargs: _intraday_test_signal("ema_momentum"))
+    monkeypatch.setattr(
+        orch._bb,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("bb_keltner_squeeze"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["ema_momentum", "bb_keltner_squeeze"]
+
+
+def test_orchestrated_volatile_regime_includes_bb_with_size_haircut(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["bb_squeeze"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.VOLATILE_TRANSITION)
+    monkeypatch.setattr(
+        orch._bb,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("bb_keltner_squeeze", pct=0.1),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["bb_keltner_squeeze"]
+    assert out[0].position_size_pct == pytest.approx(0.05)
+    assert out[0].metadata["orchestrator_size_multiplier"] == pytest.approx(0.5)
+
+
+def test_orchestrated_range_crab_does_not_include_bb(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["vwap_mr", "bb_squeeze"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.RANGE_CRAB)
+    monkeypatch.setattr(orch._vwap, "evaluate", lambda *_args, **_kwargs: _intraday_test_signal("vwap_mr"))
+    monkeypatch.setattr(
+        orch._bb,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("bb_keltner_squeeze"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["vwap_mr"]
+
+
+def test_enabled_strategies_bb_squeeze_isolates_bb(monkeypatch: pytest.MonkeyPatch):
+    bars = _trend_bars(120, up=True)
+    orch = IntradayOrchestrator(
+        strategy_filter="orchestrated",
+        enabled_strategies=["bb_squeeze"],
+    )
+    _patch_fast_regime(monkeypatch, orch, FastRegimeName.BULL_TREND)
+    monkeypatch.setattr(orch._ema, "evaluate", lambda *_args, **_kwargs: _intraday_test_signal("ema_momentum"))
+    monkeypatch.setattr(
+        orch._bb,
+        "evaluate",
+        lambda *_args, **_kwargs: _intraday_test_signal("bb_keltner_squeeze"),
+    )
+
+    out = orch.generate_signals("BTC/USD", bars)
+
+    assert [s.strategy_name for s in out] == ["bb_keltner_squeeze"]

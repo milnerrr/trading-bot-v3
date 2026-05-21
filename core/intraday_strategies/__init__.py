@@ -6,6 +6,7 @@ from core.intraday_strategies.context import (
     OpenPositionState,
     StrategyContext,
 )
+from core.intraday_strategies.bb_squeeze import BBSqueezeStrategy
 from core.intraday_strategies.metadata import (
     REQUIRED_METADATA_KEYS,
     build_intraday_metadata,
@@ -14,6 +15,7 @@ from core.intraday_strategies.metadata import (
 from core.intraday_strategies.protocol import IntradayStrategy
 
 __all__ = [
+    "BBSqueezeStrategy",
     "CooldownState",
     "FeeAssumptions",
     "IntradayStrategy",

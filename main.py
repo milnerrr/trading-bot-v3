@@ -60,7 +60,7 @@ def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
     if raw is None:
         return None
     out = [s.strip().lower() for s in str(raw).split(",") if s.strip()]
-    valid = {"ema_momentum", "vwap_mr"}
+    valid = {"ema_momentum", "vwap_mr", "bb_squeeze"}
     bad = [s for s in out if s not in valid]
     if bad:
         raise ValueError(f"Unsupported strategy id(s) in --enabled-strategies: {', '.join(bad)}")
@@ -70,10 +70,12 @@ def parse_enabled_strategies_arg(raw: Optional[str]) -> Optional[List[str]]:
 def refresh_intraday_config_aliases() -> None:
     """Refresh modules that cache ``config.INTRADAY`` via from-import aliases."""
     import core.intraday_orchestrator as intraday_orchestrator_mod
+    import core.intraday_strategies.bb_squeeze as bb_squeeze_mod
     import core.intraday_strategies.ema_momentum as ema_momentum_mod
     import core.intraday_strategies.vwap_mr as vwap_mr_mod
 
     intraday_orchestrator_mod.INTRADAY_CFG = config.INTRADAY
+    bb_squeeze_mod.INTRADAY_CFG = config.INTRADAY
     ema_momentum_mod.INTRADAY_CFG = config.INTRADAY
     vwap_mr_mod.INTRADAY_CFG = config.INTRADAY
 
@@ -109,6 +111,42 @@ def apply_intraday_cli_overrides(args: argparse.Namespace) -> None:
     if getattr(args, "ema_allow_bear_bounce", None) is not None:
         raw = str(args.ema_allow_bear_bounce).strip().lower()
         config.INTRADAY.ema_momentum.allow_bear_bounce = raw in ("1", "true", "yes", "on")
+
+    bb_cfg = config.INTRADAY.bb_keltner_squeeze
+    if args.bb_period is not None:
+        bb_cfg.bb_period = int(args.bb_period)
+    if args.bb_stddev is not None:
+        bb_cfg.bb_stddev = float(args.bb_stddev)
+    if args.kc_period is not None:
+        bb_cfg.kc_period = int(args.kc_period)
+    if args.kc_atr_multiple is not None:
+        bb_cfg.kc_atr_multiple = float(args.kc_atr_multiple)
+    if args.bb_rsi_min is not None:
+        bb_cfg.rsi_min = float(args.bb_rsi_min)
+    if args.bb_volume_multiple is not None:
+        bb_cfg.volume_multiple = float(args.bb_volume_multiple)
+    if args.bb_min_atr_pct is not None:
+        bb_cfg.min_atr_pct = float(args.bb_min_atr_pct)
+    if args.bb_atr_stop_multiple is not None:
+        bb_cfg.atr_stop_multiple = float(args.bb_atr_stop_multiple)
+    if args.bb_atr_tp_multiple is not None:
+        bb_cfg.atr_tp_multiple = float(args.bb_atr_tp_multiple)
+    if args.bb_cooldown_bars is not None:
+        bb_cfg.cooldown_bars_after_stop = int(args.bb_cooldown_bars)
+    if args.bb_max_hold_bars is not None:
+        bb_cfg.max_hold_bars = int(args.bb_max_hold_bars)
+    if bool(getattr(args, "bb_require_close_above_prior_high", False)):
+        bb_cfg.require_close_above_prior_high = True
+    if bool(getattr(args, "bb_require_middle_slope_positive", False)):
+        bb_cfg.require_bb_middle_slope_positive = True
+    if bool(getattr(args, "bb_require_price_above_vwap", False)):
+        bb_cfg.require_price_above_vwap = True
+    if bool(getattr(args, "bb_enable_trailing_atr", False)):
+        bb_cfg.enable_trailing_atr = True
+    if args.bb_trailing_atr_multiple is not None:
+        bb_cfg.trailing_atr_multiple = float(args.bb_trailing_atr_multiple)
+    if args.bb_trail_after_atr_multiple is not None:
+        bb_cfg.trail_after_atr_multiple = float(args.bb_trail_after_atr_multiple)
 
     enabled = parse_enabled_strategies_arg(args.enabled_strategies)
     if enabled is not None:
@@ -1205,7 +1243,7 @@ def _run_backtest_cli(argv: list[str]) -> None:
     parser.add_argument(
         "--strategy",
         default=None,
-        choices=["orchestrated", "vwap_mr", "ema_momentum", "all"],
+        choices=["orchestrated", "vwap_mr", "ema_momentum", "bb_squeeze", "all"],
         help="Intraday strategy mode (discrete engine). Default: orchestrated when crypto preset active.",
     )
     parser.add_argument(
@@ -1237,10 +1275,27 @@ def _run_backtest_cli(argv: list[str]) -> None:
         default=None,
         help="Enable/disable bear-trend bounce entries for EMA momentum.",
     )
+    parser.add_argument("--bb-period", type=int, default=None)
+    parser.add_argument("--bb-stddev", type=float, default=None)
+    parser.add_argument("--kc-period", type=int, default=None)
+    parser.add_argument("--kc-atr-multiple", type=float, default=None)
+    parser.add_argument("--bb-rsi-min", type=float, default=None)
+    parser.add_argument("--bb-volume-multiple", type=float, default=None)
+    parser.add_argument("--bb-min-atr-pct", type=float, default=None)
+    parser.add_argument("--bb-atr-stop-multiple", type=float, default=None)
+    parser.add_argument("--bb-atr-tp-multiple", type=float, default=None)
+    parser.add_argument("--bb-cooldown-bars", type=int, default=None)
+    parser.add_argument("--bb-max-hold-bars", type=int, default=None)
+    parser.add_argument("--bb-require-close-above-prior-high", action="store_true")
+    parser.add_argument("--bb-require-middle-slope-positive", action="store_true")
+    parser.add_argument("--bb-require-price-above-vwap", action="store_true")
+    parser.add_argument("--bb-enable-trailing-atr", action="store_true")
+    parser.add_argument("--bb-trailing-atr-multiple", type=float, default=None)
+    parser.add_argument("--bb-trail-after-atr-multiple", type=float, default=None)
     parser.add_argument(
         "--enabled-strategies",
         default=None,
-        help="Comma-separated strategy ids for orchestrated runs (ema_momentum,vwap_mr).",
+        help="Comma-separated strategy ids for orchestrated runs (ema_momentum,vwap_mr,bb_squeeze).",
     )
     args = parser.parse_args(argv)
 
