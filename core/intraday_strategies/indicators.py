@@ -25,6 +25,49 @@ def adx(high: pd.Series, low: pd.Series, close: pd.Series, window: int = 14) -> 
     return ADXIndicator(high=high, low=low, close=close, window=window).adx()
 
 
+def rsi(close: pd.Series, window: int = 14) -> pd.Series:
+    return RSIIndicator(close=close, window=window).rsi()
+
+
+def bollinger_bands(
+    close: pd.Series,
+    window: int = 20,
+    window_dev: float = 2.0,
+) -> pd.DataFrame:
+    bb = BollingerBands(close=close, window=window, window_dev=window_dev)
+    return pd.DataFrame(
+        {
+            "bb_upper": bb.bollinger_hband(),
+            "bb_middle": bb.bollinger_mavg(),
+            "bb_lower": bb.bollinger_lband(),
+        },
+        index=close.index,
+    )
+
+
+def keltner_channel(
+    high: pd.Series,
+    low: pd.Series,
+    close: pd.Series,
+    *,
+    ema_window: int = 20,
+    atr_window: int = 20,
+    atr_multiple: float = 1.5,
+) -> pd.DataFrame:
+    middle = ema(close, ema_window)
+    atr_s = atr(high, low, close, atr_window)
+    width = float(atr_multiple) * atr_s
+    return pd.DataFrame(
+        {
+            "kc_upper": middle + width,
+            "kc_middle": middle,
+            "kc_lower": middle - width,
+            "kc_atr": atr_s,
+        },
+        index=close.index,
+    )
+
+
 def rolling_vwap_24h(df: pd.DataFrame) -> pd.Series:
     """Rolling 24h VWAP on intraday bars (crypto default)."""
     c = col(df, "close")

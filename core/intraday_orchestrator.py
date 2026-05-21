@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Mapping, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import pandas as pd
 
@@ -15,6 +15,7 @@ from core.intraday_strategies.context import (
     OpenPositionState,
     StrategyContext,
 )
+from core.intraday_strategies.bb_squeeze import BBSqueezeStrategy
 from core.intraday_strategies.ema_momentum import EMAMomentumStrategy
 from core.intraday_strategies.indicators import resample_ohlcv
 from core.intraday_strategies.vwap_mr import VWAPMeanReversionStrategy
@@ -23,7 +24,14 @@ from hmm_engine import RegimeState
 
 logger = logging.getLogger(__name__)
 
-STRATEGY_IDS = ("orchestrated", "vwap_mr", "ema_momentum", "all")
+STRATEGY_IDS = ("orchestrated", "vwap_mr", "ema_momentum", "bb_squeeze", "all")
+
+
+def _strategy_alias(strategy_id: str) -> str:
+    sid = str(strategy_id).strip().lower()
+    if sid == "bb_keltner_squeeze":
+        return "bb_squeeze"
+    return sid
 
 
 class IntradayOrchestrator:
@@ -38,17 +46,18 @@ class IntradayOrchestrator:
     ) -> None:
         self.fast = fast_regime or FastRegimeClassifier()
         self.use_hmm_overlay = bool(use_hmm_overlay)
-        self.strategy_filter = str(strategy_filter).lower()
+        self.strategy_filter = _strategy_alias(strategy_filter)
         self._strategy_diagnostics = strategy_diagnostics
         if enabled_strategies is None:
             enabled = getattr(INTRADAY_CFG, "enabled_strategies", ("ema_momentum", "vwap_mr"))
         else:
             enabled = enabled_strategies
         self.enabled_strategies = {
-            str(s).strip().lower() for s in enabled if str(s).strip()
+            _strategy_alias(str(s)) for s in enabled if str(s).strip()
         }
         self._vwap = VWAPMeanReversionStrategy()
         self._ema = EMAMomentumStrategy()
+        self._bb = BBSqueezeStrategy()
         self._cooldowns: Dict[str, CooldownState] = {}
 
     @property
@@ -59,24 +68,40 @@ class IntradayOrchestrator:
         if self.strategy_filter not in ("orchestrated", "all"):
             return [self.strategy_filter]
         if active_regime == FastRegimeName.BULL_TREND.value:
-            return ["ema_momentum"]
+            return ["ema_momentum", "bb_squeeze"]
+        if active_regime == FastRegimeName.VOLATILE_TRANSITION.value:
+            return ["bb_squeeze"]
         if active_regime == FastRegimeName.BEAR_TREND.value:
             return ["vwap_mr", "ema_momentum"]
         if active_regime == FastRegimeName.RANGE_CRAB.value:
             return ["vwap_mr"]
         if self.strategy_filter == "all":
-            return ["vwap_mr", "ema_momentum"]
+            return ["vwap_mr", "ema_momentum", "bb_squeeze"]
         return []
 
     def _is_strategy_enabled(self, strategy_id: str) -> bool:
-        sid = str(strategy_id).strip().lower()
+        sid = _strategy_alias(strategy_id)
         if sid not in self.enabled_strategies:
             return False
         if sid == "vwap_mr":
             return bool(getattr(self._vwap.cfg, "enabled", True))
         if sid == "ema_momentum":
             return bool(getattr(self._ema.cfg, "enabled", True))
+        if sid == "bb_squeeze":
+            return bool(getattr(self._bb.cfg, "enabled", True))
         return True
+
+    def _apply_orchestrator_sizing(self, sig: Signal, active_regime: str) -> Signal:
+        if str(getattr(sig, "strategy_name", "")) != BBSqueezeStrategy.strategy_id:
+            return sig
+        mult = 0.5 if active_regime == FastRegimeName.VOLATILE_TRANSITION.value else 1.0
+        sig.position_size_pct *= mult
+        sig.metadata = dict(sig.metadata or {})
+        sig.metadata["fast_regime"] = active_regime
+        sig.metadata["orchestrator_size_multiplier"] = mult
+        if mult != 1.0:
+            sig.reasoning = f"{sig.reasoning} | orchestrator size multiplier={mult:.2f}"
+        return sig
 
     def _apply_hmm_overlay(self, sig: Signal, regime_state: Optional[RegimeState]) -> Signal:
         if not self.use_hmm_overlay or regime_state is None:
@@ -117,8 +142,6 @@ class IntradayOrchestrator:
 
         state = self.fast.update(b5)
         active = state.active.value
-        if active == FastRegimeName.VOLATILE_TRANSITION.value:
-            return []
 
         ctx = StrategyContext(
             symbol=symbol,
@@ -138,7 +161,7 @@ class IntradayOrchestrator:
 
         out: List[Signal] = []
         for sid in self._eligible_ids(active):
-            if not self._is_strategy_enabled(sid):
+            if self.strategy_filter in ("orchestrated", "all") and not self._is_strategy_enabled(sid):
                 continue
             sig: Optional[Signal] = None
             ctx.extra["strategy_diagnostics"] = self._strategy_diagnostics
@@ -146,7 +169,10 @@ class IntradayOrchestrator:
                 sig = self._vwap.evaluate(ctx)
             elif sid == "ema_momentum":
                 sig = self._ema.evaluate(ctx)
+            elif sid == "bb_squeeze":
+                sig = self._bb.evaluate(ctx)
             if sig is not None:
+                sig = self._apply_orchestrator_sizing(sig, active)
                 sig = self._apply_hmm_overlay(sig, regime_state)
                 out.append(sig)
         return out

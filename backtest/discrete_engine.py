@@ -170,7 +170,11 @@ class DiscreteBacktestEngine:
             take_profit=float(sig.take_profit) if sig.take_profit else None,
             entry_bar_index=bar_index,
             entry_time=bar_time,
-            metadata=dict(sig.metadata or {}),
+            metadata={
+                **dict(sig.metadata or {}),
+                "original_stop_loss": float(sig.stop_loss),
+                "high_water_price": entry_px,
+            },
         )
         self.filled_entries.append(
             {
@@ -190,18 +194,38 @@ class DiscreteBacktestEngine:
         high_px: float,
         low_px: float,
         close_px: float,
-        strategy_exit: Optional[Dict[str, bool]] = None,
+        strategy_exit: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Intra-bar: stop before TP on ambiguous bars (conservative)."""
         self._fill_pending(bar_index, open_px, bar_time)
         strategy_exit = strategy_exit or {}
         to_close: List[str] = []
         for key, pos in list(self.positions.items()):
+            meta = pos.metadata
+            original_stop = float(meta.get("original_stop_loss", pos.stop_loss))
+            if bool(meta.get("enable_trailing_atr", False)):
+                atr_value = float(meta.get("atr", 0.0) or 0.0)
+                high_water = max(float(meta.get("high_water_price", pos.entry_price)), float(high_px))
+                meta["high_water_price"] = high_water
+                trail_after = float(meta.get("trail_after_atr_multiple", 1.0) or 1.0)
+                trailing_mult = float(meta.get("trailing_atr_multiple", 1.5) or 1.5)
+                if atr_value > 0.0 and high_water - float(pos.entry_price) >= trail_after * atr_value:
+                    trailed_stop = high_water - trailing_mult * atr_value
+                    if trailed_stop > float(pos.stop_loss):
+                        pos.stop_loss = float(trailed_stop)
+                        meta["trailing_stop_loss"] = float(trailed_stop)
+                    if float(pos.stop_loss) > original_stop:
+                        meta["trailing_active"] = True
             exit_px: Optional[float] = None
             reason = ""
             stop_hit = low_px <= pos.stop_loss
             tp_hit = pos.take_profit is not None and high_px >= float(pos.take_profit)
             same_bar = int(bar_index) == int(pos.entry_bar_index)
+            stop_reason = (
+                "trailing_stop"
+                if bool(meta.get("trailing_active", False)) and float(pos.stop_loss) > original_stop
+                else "stop"
+            )
             if same_bar and self.same_bar_exit_policy == "conservative":
                 tp_hit = False
             if stop_hit and tp_hit:
@@ -210,13 +234,19 @@ class DiscreteBacktestEngine:
                 reason = "ambiguous_stop_first"
             elif stop_hit:
                 exit_px = float(pos.stop_loss) * (1.0 - self.slippage_pct)
-                reason = "stop"
+                reason = stop_reason
             elif tp_hit:
                 exit_px = float(pos.take_profit) * (1.0 - self.slippage_pct)
                 reason = "take_profit"
             elif strategy_exit.get(key):
                 exit_px = float(close_px) * (1.0 - self.slippage_pct)
-                reason = "strategy_exit"
+                exit_spec = strategy_exit.get(key)
+                reason = str(exit_spec) if not isinstance(exit_spec, bool) else "strategy_exit"
+            elif int(meta.get("max_hold_bars", 0) or 0) > 0 and (
+                int(bar_index) - int(pos.entry_bar_index)
+            ) >= int(meta.get("max_hold_bars", 0) or 0):
+                exit_px = float(close_px) * (1.0 - self.slippage_pct)
+                reason = "time_stop"
             if exit_px is not None:
                 if same_bar:
                     self.same_bar_exit_count += 1
@@ -285,7 +315,7 @@ class DiscreteBacktestEngine:
                 metadata=meta,
             )
         )
-        if reason in {"stop", "ambiguous_stop_first"}:
+        if reason in {"stop", "ambiguous_stop_first", "trailing_stop"}:
             sid, sym = pos.strategy_id, str(pos.signal.symbol)
             cooldown_bars = int(self.strategy_cooldown_bars.get(sid, self.cooldown_bars_after_stop))
             self.cooldowns[self._key(sid, sym)] = CooldownState(

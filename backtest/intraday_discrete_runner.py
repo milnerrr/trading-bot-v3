@@ -176,6 +176,9 @@ def run_intraday_discrete_walk_forward(
         strategy_cooldown_bars={
             "vwap_mr": int(getattr(config.INTRADAY.vwap_mr, "cooldown_bars_after_stop", 12)),
             "ema_momentum": int(getattr(config.INTRADAY.ema_momentum, "cooldown_bars_after_stop", 6)),
+            "bb_keltner_squeeze": int(
+                getattr(config.INTRADAY.bb_keltner_squeeze, "cooldown_bars_after_stop", 12)
+            ),
         },
         min_expected_edge_vs_fees=float(getattr(config.RISK, "min_expected_edge_vs_fees", 1.5)),
         same_bar_exit_policy=str(getattr(config.INTRADAY, "same_bar_exit_policy", "conservative")),
@@ -488,6 +491,12 @@ def run_intraday_discrete_walk_forward(
         strategy_diag_snapshot[sid]["take_profit_hit"] = int(
             strategy_diag_snapshot[sid].get("take_profit_hit", 0)
         ) + int(counts.get("take_profit", 0))
+        strategy_diag_snapshot[sid]["time_stop_hit"] = int(
+            strategy_diag_snapshot[sid].get("time_stop_hit", 0)
+        ) + int(counts.get("time_stop", 0))
+        strategy_diag_snapshot[sid]["trailing_stop_hit"] = int(
+            strategy_diag_snapshot[sid].get("trailing_stop_hit", 0)
+        ) + int(counts.get("trailing_stop", 0))
     meta = {
         "engine": "discrete",
         "strategy_mode": strategy_mode,

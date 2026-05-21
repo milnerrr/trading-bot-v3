@@ -449,6 +449,34 @@ class EMAMomentumConfig:
 
 
 @dataclass
+class BBKeltnerSqueezeConfig:
+    enabled: bool = True
+    bb_period: int = 20
+    bb_stddev: float = 2.0
+    kc_period: int = 20
+    kc_atr_period: int = 20
+    kc_atr_multiple: float = 1.5
+    rsi_period: int = 14
+    rsi_min: float = 50.0
+    volume_lookback: int = 10
+    volume_multiple: float = 2.0
+    min_atr_pct: float = 0.001
+    atr_stop_multiple: float = 1.5
+    atr_tp_multiple: float = 2.0
+    position_size_pct: float = 0.03
+    cooldown_bars_after_stop: int = 12
+    max_hold_bars: int = 48
+    allowed_regimes: Tuple[str, ...] = ("BullTrend", "VolatileTransition")
+    require_close_above_prior_high: bool = False
+    require_bb_middle_slope_positive: bool = False
+    require_price_above_vwap: bool = False
+    use_squeeze_base_stop: bool = False
+    enable_trailing_atr: bool = False
+    trailing_atr_multiple: float = 1.5
+    trail_after_atr_multiple: float = 1.0
+
+
+@dataclass
 class IntradayConfig:
     use_intraday_orchestrator: bool = False
     default_strategy_mode: str = "orchestrated"
@@ -459,6 +487,11 @@ class IntradayConfig:
     same_bar_exit_policy: str = "conservative"
     vwap_mr: VWAPMRConfig = field(default_factory=VWAPMRConfig)
     ema_momentum: EMAMomentumConfig = field(default_factory=EMAMomentumConfig)
+    bb_keltner_squeeze: BBKeltnerSqueezeConfig = field(default_factory=BBKeltnerSqueezeConfig)
+
+    @property
+    def bb_squeeze(self) -> BBKeltnerSqueezeConfig:
+        return self.bb_keltner_squeeze
 
 
 INTRADAY = IntradayConfig()
