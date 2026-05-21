@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import copy
 from types import SimpleNamespace
 
 import config
+import pytest
 from main import apply_intraday_cli_overrides, parse_enabled_strategies_arg, refresh_intraday_config_aliases
+
+
+@pytest.fixture(autouse=True)
+def _restore_intraday_config():
+    original = copy.deepcopy(config.INTRADAY)
+    yield
+    config.INTRADAY = original
+    refresh_intraday_config_aliases()
 
 
 def _args(**overrides) -> argparse.Namespace:

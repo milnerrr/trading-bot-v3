@@ -73,21 +73,21 @@ class BBSqueezeStrategy:
                 diag.inc(self.strategy_id, "cooldown_blocked")
             return None
 
-        h = col(df, "high")
-        l = col(df, "low")
-        c = col(df, "close")
-        v = col(df, "volume")
-        bb = bollinger_bands(c, int(self.cfg.bb_period), float(self.cfg.bb_stddev))
+        high = col(df, "high")
+        low = col(df, "low")
+        close = col(df, "close")
+        volume = col(df, "volume")
+        bb = bollinger_bands(close, int(self.cfg.bb_period), float(self.cfg.bb_stddev))
         kc = keltner_channel(
-            h,
-            l,
-            c,
+            high,
+            low,
+            close,
             ema_window=int(self.cfg.kc_period),
             atr_window=int(self.cfg.kc_atr_period),
             atr_multiple=float(self.cfg.kc_atr_multiple),
         )
-        atr_s = calc_atr(h, l, c, int(self.cfg.kc_atr_period))
-        rsi_s = calc_rsi(c, int(self.cfg.rsi_period))
+        atr_s = calc_atr(high, low, close, int(self.cfg.kc_atr_period))
+        rsi_s = calc_rsi(close, int(self.cfg.rsi_period))
 
         bb_upper = float(bb["bb_upper"].iloc[-1])
         bb_middle = float(bb["bb_middle"].iloc[-1])
@@ -95,7 +95,7 @@ class BBSqueezeStrategy:
         bb_lower = float(bb["bb_lower"].iloc[-1])
         kc_upper = float(kc["kc_upper"].iloc[-1])
         kc_lower = float(kc["kc_lower"].iloc[-1])
-        px = float(c.iloc[-1])
+        px = float(close.iloc[-1])
         atr_now = float(atr_s.iloc[-1])
         rsi_now = float(rsi_s.iloc[-1])
         if not self._finite(bb_upper, bb_middle, bb_lower, kc_upper, kc_lower, px, atr_now, rsi_now):
@@ -123,9 +123,9 @@ class BBSqueezeStrategy:
         if diag is not None:
             diag.inc(self.strategy_id, "rsi_pass")
         vol_lookback = max(2, int(self.cfg.volume_lookback))
-        avg_volume = float(v.iloc[-(vol_lookback + 1):-1].mean())
-        volume_multiple = float(v.iloc[-1]) / max(avg_volume, 1e-9)
-        if float(v.iloc[-1]) <= float(self.cfg.volume_multiple) * max(avg_volume, 1e-9):
+        avg_volume = float(volume.iloc[-(vol_lookback + 1):-1].mean())
+        volume_multiple = float(volume.iloc[-1]) / max(avg_volume, 1e-9)
+        if float(volume.iloc[-1]) <= float(self.cfg.volume_multiple) * max(avg_volume, 1e-9):
             return None
         if diag is not None:
             diag.inc(self.strategy_id, "volume_pass")
@@ -135,7 +135,7 @@ class BBSqueezeStrategy:
         if diag is not None:
             diag.inc(self.strategy_id, "min_atr_pct_pass")
 
-        if bool(getattr(self.cfg, "require_close_above_prior_high", False)) and px <= float(h.iloc[-2]):
+        if bool(getattr(self.cfg, "require_close_above_prior_high", False)) and px <= float(high.iloc[-2]):
             return None
         if bool(getattr(self.cfg, "require_bb_middle_slope_positive", False)) and bb_middle <= bb_middle_prev:
             return None
@@ -148,7 +148,7 @@ class BBSqueezeStrategy:
 
         stop = px - float(self.cfg.atr_stop_multiple) * atr_now
         if bool(getattr(self.cfg, "use_squeeze_base_stop", False)):
-            stop = min(stop, float(l.iloc[-int(self.cfg.bb_period):].min()))
+            stop = min(stop, float(low.iloc[-int(self.cfg.bb_period):].min()))
         tp = px + float(self.cfg.atr_tp_multiple) * atr_now
         if stop <= 0.0 or stop >= px or tp <= px:
             return None

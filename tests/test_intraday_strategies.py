@@ -181,6 +181,7 @@ def test_ema_attribution_counters_increment(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ema_mod, "calc_atr", lambda *_args, **_kwargs: pd.Series(100.0, index=bars.index))
     monkeypatch.setattr(ema_mod, "calc_adx", lambda *_args, **_kwargs: pd.Series(35.0, index=bars.index))
     monkeypatch.setattr(ema_mod, "has_minimum_reward_after_fees", lambda *_args, **_kwargs: True)
+
     def _ema_stub(series: pd.Series, window: int) -> pd.Series:
         if window == 9:
             out = pd.Series(np.full(len(series), 100.0), index=series.index)
@@ -193,6 +194,7 @@ def test_ema_attribution_counters_increment(monkeypatch: pytest.MonkeyPatch):
             out.iloc[-1] = 104.0
             return out
         return pd.Series(np.full(len(series), 90.0), index=series.index)
+
     monkeypatch.setattr(ema_mod, "ema", _ema_stub)
 
     class _MacdStub:
