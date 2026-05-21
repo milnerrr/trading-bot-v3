@@ -150,7 +150,8 @@ class DonchianBreakoutStrategy:
 
         atr_s = calc_atr(high, low, close, int(self.cfg.atr_period))
         atr_now = float(atr_s.iloc[-1])
-        atr_mean = float(atr_s.rolling(int(self.cfg.atr_mean_period), min_periods=int(self.cfg.atr_mean_period)).mean().iloc[-1])
+        atr_mean_period = int(self.cfg.atr_mean_period)
+        atr_mean = float(atr_s.rolling(atr_mean_period, min_periods=atr_mean_period).mean().iloc[-1])
         vwap_now = float(rolling_vwap_24h(df).iloc[-1])
         ema50_now = float(ema(close, 50).iloc[-1])
         if not self._finite(atr_now, atr_mean, vwap_now, ema50_now) or atr_now <= 0.0 or atr_mean <= 0.0:

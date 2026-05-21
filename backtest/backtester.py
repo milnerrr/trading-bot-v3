@@ -1442,22 +1442,41 @@ class AllocationBacktester:
                 losers = pd.DataFrame()
             avg_trade_net = net_pnl / float(len(trades_df)) if len(trades_df) else 0.0
             fee_drag_ratio = fees / abs(gross_pnl) if abs(gross_pnl) > 1e-9 else 0.0
+            final_equity = float(eq_df["equity"].iloc[-1]) if "equity" in eq_df.columns and len(eq_df) else 0.0
+            net_win_rate = (
+                float((trades_df["net_pnl"] > 0).mean())
+                if "net_pnl" in trades_df.columns and len(trades_df)
+                else 0.0
+            )
+            stop_count = (
+                int((trades_df.get("exit_reason") == "stop").sum())
+                if "exit_reason" in trades_df.columns
+                else 0
+            )
+            take_profit_count = (
+                int((trades_df.get("exit_reason") == "take_profit").sum())
+                if "exit_reason" in trades_df.columns
+                else 0
+            )
+            required_edge_pct = (
+                float(self.commission_pct) * 2.0 * float(config.RISK.min_expected_edge_vs_fees)
+            )
             run_meta["strategy_quality"] = {
                 "commission_pct": float(self.commission_pct),
-                "required_edge_pct": float(self.commission_pct) * 2.0 * float(config.RISK.min_expected_edge_vs_fees),
-                "final_equity": float(eq_df["equity"].iloc[-1]) if "equity" in eq_df.columns and len(eq_df) else 0.0,
+                "required_edge_pct": required_edge_pct,
+                "final_equity": final_equity,
                 "gross_pnl": gross_pnl,
                 "fees": fees,
                 "fee_drag_ratio": fee_drag_ratio,
                 "net_pnl": net_pnl,
                 "trade_count": int(len(trades_df)),
-                "net_win_rate": float((trades_df["net_pnl"] > 0).mean()) if "net_pnl" in trades_df.columns and len(trades_df) else 0.0,
+                "net_win_rate": net_win_rate,
                 "profit_factor": float(metrics.get("profit_factor", 0.0)),
                 "average_trade_net": avg_trade_net,
                 "average_winner": float(winners["net_pnl"].mean()) if not winners.empty else 0.0,
                 "average_loser": float(losers["net_pnl"].mean()) if not losers.empty else 0.0,
-                "stop_count": int((trades_df.get("exit_reason") == "stop").sum()) if "exit_reason" in trades_df.columns else 0,
-                "take_profit_count": int((trades_df.get("exit_reason") == "take_profit").sum()) if "exit_reason" in trades_df.columns else 0,
+                "stop_count": stop_count,
+                "take_profit_count": take_profit_count,
                 "same_bar_exits": int(run_meta["discrete_engine"].get("same_bar_exits", 0)),
                 "max_drawdown": float(metrics.get("max_drawdown_pct", 0.0)) / 100.0,
             }
