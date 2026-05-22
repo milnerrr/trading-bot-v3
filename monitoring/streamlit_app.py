@@ -32,8 +32,10 @@ def main() -> None:
     c4.metric("Leverage", f"{state.leverage:.2f}x")
 
     st.subheader("Risk")
-    st.progress(min(max(state.daily_dd / max(state.daily_dd_limit, 1e-9), 0.0), 1.0), text=f"Daily DD {state.daily_dd:.2%} / {state.daily_dd_limit:.2%}")
-    st.progress(min(max(state.peak_dd / max(state.peak_dd_limit, 1e-9), 0.0), 1.0), text=f"Peak DD {state.peak_dd:.2%} / {state.peak_dd_limit:.2%}")
+    st.progress(min(max(state.daily_dd / max(state.daily_dd_limit, 1e-9), 0.0), 1.0),
+                text=f"Daily DD {state.daily_dd:.2%} / {state.daily_dd_limit:.2%}")
+    st.progress(min(max(state.peak_dd / max(state.peak_dd_limit, 1e-9), 0.0), 1.0),
+                text=f"Peak DD {state.peak_dd:.2%} / {state.peak_dd_limit:.2%}")
 
     st.subheader("Positions")
     st.dataframe(state.positions if state.positions else [], use_container_width=True)
@@ -59,4 +61,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

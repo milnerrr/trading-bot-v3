@@ -164,7 +164,8 @@ class VolatilityHmmEngine:
         """
         if len(X) != len(log_returns_1d):
             raise ValueError("X and log_returns_1d must have same length.")
-        min_bars = int(min_train_bars_override) if min_train_bars_override is not None else int(HMM_CFG.min_model_train_bars)
+        min_bars = int(min_train_bars_override) if min_train_bars_override is not None else int(
+            HMM_CFG.min_model_train_bars)
         if len(X) < min_bars:
             raise ValueError(f"Need at least {min_bars} samples to train; got {len(X)}.")
         self._last_fit_sample_count = int(len(X))
@@ -421,7 +422,10 @@ class VolatilityHmmEngine:
         return float(self.get_regime_flicker_change_count()) / float(w)
 
     def get_regime_flicker_rate(self) -> float:
-        """Backward-compatible alias — returns the same value as :meth:`get_regime_flicker_change_count` (not a bounded rate)."""
+        """Return the same value as :meth:`get_regime_flicker_change_count`.
+
+        This backward-compatible alias is not a bounded rate.
+        """
         return float(self.get_regime_flicker_change_count())
 
     def is_flickering(self) -> bool:

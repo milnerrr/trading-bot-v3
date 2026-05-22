@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
@@ -13,14 +12,14 @@ import pytest
 
 pytest.importorskip("hmmlearn")
 
-import config
-from backtest.backtester import (
+import config  # noqa: E402
+from backtest.backtester import (  # noqa: E402
     AllocationBacktester,
     MODE_RESEARCH,
     MODE_VALIDATION,
     resolve_mode_settings,
 )
-from backtest.bar_cache import BarCache, BarCacheKey
+from backtest.bar_cache import BarCache, BarCacheKey  # noqa: E402
 
 
 # ---------- helpers ----------------------------------------------------------
@@ -410,7 +409,11 @@ def test_validation_window_days_limits_intraday_fetch(monkeypatch):
     intraday_start = captured.get("start")
     assert intraday_start is not None
     # intraday_start should be roughly end - 7 days
-    delta = end - (intraday_start if isinstance(intraday_start, datetime) else pd.Timestamp(intraday_start).to_pydatetime())
+    if isinstance(intraday_start, datetime):
+        intraday_start_dt = intraday_start
+    else:
+        intraday_start_dt = pd.Timestamp(intraday_start).to_pydatetime()
+    delta = end - intraday_start_dt
     assert abs(delta.days - 7) <= 1
 
 

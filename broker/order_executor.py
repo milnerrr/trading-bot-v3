@@ -273,7 +273,12 @@ class BrokerOrderExecutor:
         """
         notional = getattr(signal, "notional", None)
         client_order_id = f"{trade_id}-frac-mkt"
-        if side == OrderSide.BUY and (notional is not None) and float(notional) > 0 and not getattr(signal, "force_qty", False):
+        if (
+            side == OrderSide.BUY
+            and (notional is not None)
+            and float(notional) > 0
+            and not getattr(signal, "force_qty", False)
+        ):
             req = MarketOrderRequest(
                 symbol=symbol,
                 notional=round(float(notional), 2),
@@ -477,7 +482,8 @@ class BrokerOrderExecutor:
                 client_order_id=f"{trade_id}-bracket",
             )
         else:
-            # No TP: avoid implicit R-multiple bracket geometry — limit entry then GTC stop (same as :meth:`submit_order`).
+            # No TP: avoid implicit R-multiple bracket geometry.
+            # Use a limit entry then GTC stop, same as :meth:`submit_order`.
             req = LimitOrderRequest(
                 symbol=symbol,
                 qty=qty,
@@ -697,7 +703,12 @@ class BrokerOrderExecutor:
         current_stop = self._safe_float(getattr(existing, "stop_price", None), 0.0)
         should_tighten = (side == "long" and new_stop > current_stop) or (side == "short" and new_stop < current_stop)
         if not should_tighten:
-            logger.info("modify_stop ignored (would widen) symbol=%s current=%.4f new=%.4f", symbol, current_stop, new_stop)
+            logger.info(
+                "modify_stop ignored (would widen) symbol=%s current=%.4f new=%.4f",
+                symbol,
+                current_stop,
+                new_stop,
+            )
             return False
 
         self.cancel_order(str(existing.id))
@@ -901,4 +912,3 @@ class BrokerOrderExecutor:
             return float(value)
         except (TypeError, ValueError):
             return float(default)
-

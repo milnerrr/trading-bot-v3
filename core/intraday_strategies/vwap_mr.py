@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional  # noqa: F401 used by evaluate return
 
-import pandas as pd
 
 import config
 from config import INTRADAY as INTRADAY_CFG
@@ -57,10 +56,10 @@ class VWAPMeanReversionStrategy:
                 diag.inc(self.strategy_id, "cooldown_blocked")
             return None
 
-        h = col(df, "high")
-        l = col(df, "low")
+        high = col(df, "high")
+        low = col(df, "low")
         c = col(df, "close")
-        atr_s = calc_atr(h, l, c, 14)
+        atr_s = calc_atr(high, low, c, 14)
         atr_now = float(atr_s.iloc[-1])
         atr_mean = float(atr_s.rolling(20, min_periods=20).mean().iloc[-1])
         if atr_mean > 0 and atr_now > float(self.cfg.atr_pause_multiple) * atr_mean:
@@ -68,7 +67,7 @@ class VWAPMeanReversionStrategy:
         if diag is not None:
             diag.inc(self.strategy_id, "atr_pause_pass")
 
-        adx_val = float(calc_adx(h, l, c, 14).iloc[-1])
+        adx_val = float(calc_adx(high, low, c, 14).iloc[-1])
         if adx_val >= float(self.cfg.adx_max):
             return None
         if diag is not None:

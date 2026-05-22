@@ -217,7 +217,8 @@ class BrokerPositionManager:
         fill_qty = self._safe_float(getattr(data, "qty", None), self._safe_float(getattr(order, "qty", None), 0.0))
         fill_price = self._safe_float(
             getattr(data, "price", None),
-            self._safe_float(getattr(order, "filled_avg_price", None), self._safe_float(getattr(order, "limit_price", None), 0.0)),
+            self._safe_float(getattr(order, "filled_avg_price", None),
+                             self._safe_float(getattr(order, "limit_price", None), 0.0)),
         )
         regime_now = str(getattr(order, "client_order_id", "unknown"))
 
@@ -300,7 +301,8 @@ class BrokerPositionManager:
             PositionState(symbol=p.symbol, market_value=abs(p.current_price * p.qty), side=p.side)
             for p in self.positions.values()
         ]
-        peak_equity = self._safe_float(getattr(account, "last_equity", None), self._safe_float(getattr(account, "equity", None), 0.0))
+        peak_equity = self._safe_float(getattr(account, "last_equity", None),
+                                       self._safe_float(getattr(account, "equity", None), 0.0))
         eq = self._safe_float(getattr(account, "equity", None), 0.0)
         dd = 0.0 if peak_equity <= 0 else max((peak_equity - eq) / peak_equity, 0.0)
         return PortfolioState(
@@ -339,4 +341,3 @@ class BrokerPositionManager:
             return float(value)
         except (TypeError, ValueError):
             return float(default)
-

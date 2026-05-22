@@ -494,7 +494,7 @@ def test_orchestrator_caps_mid_vol_strategy_in_bear_crypto():
 
 
 def test_orchestrator_caps_strong_bear_crypto_to_zero():
-    """STRONG_BEAR in crypto caps allocation to 0 even when defensive overlay alone would allow up to crash_allocation."""
+    """STRONG_BEAR in crypto caps allocation to 0 even when the defensive overlay allows crash allocation."""
     cfg = replace(config.STRATEGY, regime_allocation_cap=_crypto_cap_cfg())
     infos = [
         RegimeInfo(0, "A", 0.0, 0.01),

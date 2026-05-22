@@ -500,7 +500,11 @@ class AllocationBacktester:
         notional_traded = abs(delta) * exec_price
         fees = 0.0
         if traded:
-            fees = abs(delta) * self.fee_per_share + self.commission_per_trade + notional_traded * float(self.commission_pct)
+            fees = (
+                abs(delta) * self.fee_per_share
+                + self.commission_per_trade
+                + notional_traded * float(self.commission_pct)
+            )
             cash -= fees
         return cash, target_shares, {
             "delta_shares": float(delta),
@@ -669,7 +673,10 @@ class AllocationBacktester:
                     if others:
                         regime_id = int(rng.choice(others))
                 confidence = float(probs[regime_id]) if regime_id < len(probs) else float(np.max(probs))
-                regime_name = next((r.regime_name for r in regime_infos if r.regime_id == regime_id), f"REGIME_{regime_id}")
+                regime_name = next(
+                    (r.regime_name for r in regime_infos if r.regime_id == regime_id),
+                    f"REGIME_{regime_id}",
+                )
                 target_alloc, strategy_name, stop_px, tp_px = self._allocation_for_regime(
                     regime_id,
                     regime_infos,
@@ -804,7 +811,11 @@ class AllocationBacktester:
             intraday_bars = intraday_bars.copy()
             intraday_bars.index = intraday_idx.tz_localize(timezone.utc)
         else:
-            intraday_bars = intraday_bars.tz_convert(timezone.utc) if hasattr(intraday_bars, "tz_convert") else intraday_bars
+            intraday_bars = (
+                intraday_bars.tz_convert(timezone.utc)
+                if hasattr(intraday_bars, "tz_convert")
+                else intraday_bars
+            )
 
         cash = self.initial_capital
         shares: float = 0.0
@@ -1328,7 +1339,10 @@ class AllocationBacktester:
             strategy_total = float(eq_df["equity"].iloc[-1])
             bh = self._benchmark_buy_hold(eq_df)
             sma = self._benchmark_sma200(eq_df)
-            choices = regime_df["target_allocation"].dropna().to_numpy() if not regime_df.empty else np.array([0.0, 0.6, 1.0])
+            if not regime_df.empty:
+                choices = regime_df["target_allocation"].dropna().to_numpy()
+            else:
+                choices = np.array([0.0, 0.6, 1.0])
             if len(choices) == 0:
                 choices = np.array([0.0, 0.6, 1.0])
             rand_mu, rand_sd = self._benchmark_random(
@@ -1348,7 +1362,8 @@ class AllocationBacktester:
         benchmark_df = pd.DataFrame(benchmark_rows)
         out_dir = self._timestamped_output_dir(symbol)
         eq_df.to_csv(out_dir / "equity_curve.csv", index=False)
-        (trades_df if not trades_df.empty else pd.DataFrame(columns=["timestamp"])).to_csv(out_dir / "trade_log.csv", index=False)
+        trade_log_df = trades_df if not trades_df.empty else pd.DataFrame(columns=["timestamp"])
+        trade_log_df.to_csv(out_dir / "trade_log.csv", index=False)
         regime_df.to_csv(out_dir / "regime_history.csv", index=False)
         benchmark_df.to_csv(out_dir / "benchmark_comparison.csv", index=False)
         if self.intraday_strategy:
@@ -1446,13 +1461,25 @@ class AllocationBacktester:
                 "fees": fees,
                 "net_pnl": net_pnl,
                 "trade_count": int(len(trades_df)),
-                "net_win_rate": float((trades_df["net_pnl"] > 0).mean()) if "net_pnl" in trades_df.columns and len(trades_df) else 0.0,
+                "net_win_rate": (
+                    float((trades_df["net_pnl"] > 0).mean())
+                    if "net_pnl" in trades_df.columns and len(trades_df)
+                    else 0.0
+                ),
                 "profit_factor": float(metrics.get("profit_factor", 0.0)),
                 "average_trade_net": avg_trade_net,
                 "average_winner": float(winners["net_pnl"].mean()) if not winners.empty else 0.0,
                 "average_loser": float(losers["net_pnl"].mean()) if not losers.empty else 0.0,
-                "stop_count": int((trades_df.get("exit_reason") == "stop").sum()) if "exit_reason" in trades_df.columns else 0,
-                "take_profit_count": int((trades_df.get("exit_reason") == "take_profit").sum()) if "exit_reason" in trades_df.columns else 0,
+                "stop_count": (
+                    int((trades_df.get("exit_reason") == "stop").sum())
+                    if "exit_reason" in trades_df.columns
+                    else 0
+                ),
+                "take_profit_count": (
+                    int((trades_df.get("exit_reason") == "take_profit").sum())
+                    if "exit_reason" in trades_df.columns
+                    else 0
+                ),
                 "same_bar_exits": int(run_meta["discrete_engine"].get("same_bar_exits", 0)),
                 "max_drawdown": float(metrics.get("max_drawdown_pct", 0.0)) / 100.0,
             }
@@ -1488,7 +1515,10 @@ def print_backtest_header(symbol: str, start: datetime, end: datetime, compare: 
     t.add_row("Symbol", symbol.upper())
     t.add_row("Start", str(start.date()))
     t.add_row("End", str(end.date()))
-    t.add_row("IS/OOS/Step", f"{config.BACKTEST.train_window}/{config.BACKTEST.test_window}/{config.BACKTEST.step_size}")
+    t.add_row(
+        "IS/OOS/Step",
+        f"{config.BACKTEST.train_window}/{config.BACKTEST.test_window}/{config.BACKTEST.step_size}",
+    )
     t.add_row("Signal Timeframe", str(getattr(config.BACKTEST, "signal_timeframe", "1Day")))
     t.add_row("HMM Timeframe", str(getattr(config.BACKTEST, "hmm_timeframe", "1Day")))
     t.add_row("Compare Benchmarks", "Yes" if compare else "No")

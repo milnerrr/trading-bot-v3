@@ -127,10 +127,13 @@ class TradingDashboard:
         risk_table = Table.grid(expand=True)
         daily_style = "green" if s.daily_dd < s.daily_dd_limit else "red"
         peak_style = "green" if s.peak_dd < s.peak_dd_limit else "red"
-        risk_table.add_row(f"Daily DD: {s.daily_dd:.1%}/{s.daily_dd_limit:.1%}", f"From Peak: {s.peak_dd:.1%}/{s.peak_dd_limit:.1%}")
+        risk_table.add_row(f"Daily DD: {s.daily_dd:.1%}/{s.daily_dd_limit:.1%}",
+                           f"From Peak: {s.peak_dd:.1%}/{s.peak_dd_limit:.1%}")
         risk_table.add_row(
-            ProgressBar(total=100, completed=min(max((s.daily_dd / max(s.daily_dd_limit, 1e-9)) * 100, 0), 100), complete_style=daily_style),
-            ProgressBar(total=100, completed=min(max((s.peak_dd / max(s.peak_dd_limit, 1e-9)) * 100, 0), 100), complete_style=peak_style),
+            ProgressBar(total=100, completed=min(
+                max((s.daily_dd / max(s.daily_dd_limit, 1e-9)) * 100, 0), 100), complete_style=daily_style),
+            ProgressBar(total=100, completed=min(
+                max((s.peak_dd / max(s.peak_dd_limit, 1e-9)) * 100, 0), 100), complete_style=peak_style),
         )
 
         system = Table.grid(expand=True)
@@ -150,7 +153,8 @@ class TradingDashboard:
         return Panel(body, title="TRADING MONITOR")
 
     def run_live(self, state_provider: Any) -> None:
-        with Live(self.render(state_provider()), refresh_per_second=max(1, int(1 / max(self.refresh_seconds, 1))), screen=False) as live:
+        refresh_per_second = max(1, int(1 / max(self.refresh_seconds, 1)))
+        with Live(self.render(state_provider()), refresh_per_second=refresh_per_second, screen=False) as live:
             while True:
                 live.update(self.render(state_provider()))
 
@@ -171,4 +175,3 @@ def read_dashboard_state(path: str) -> RichDashboardState:
     data.pop("updated_at", None)
     data.setdefault("flicker_change_count", 0)
     return RichDashboardState(**data)
-

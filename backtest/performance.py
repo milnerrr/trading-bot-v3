@@ -105,7 +105,8 @@ def compute_performance_metrics(
     worst_month = float(monthly_ret.min()) if not monthly_ret.empty else 0.0
     worst_day = float(eq["ret"].min()) if len(eq) else 0.0
 
-    merged = regime_history.merge(eq[["timestamp", "ret"]], on="timestamp", how="left") if not regime_history.empty else pd.DataFrame()
+    merged = regime_history.merge(eq[["timestamp", "ret"]], on="timestamp",
+                                  how="left") if not regime_history.empty else pd.DataFrame()
     regime_stats = pd.DataFrame()
     if not merged.empty:
         grp = merged.groupby(["regime_id", "regime_name"], as_index=False)

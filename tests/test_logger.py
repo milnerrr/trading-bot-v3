@@ -1,7 +1,6 @@
 """Tests for logger.py — SQLite trade journal operations."""
 
 import os
-import tempfile
 
 import pytest
 
