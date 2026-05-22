@@ -1,0 +1,15 @@
+{
+  "strategy": "donchian_breakout",
+  "grid": {
+    "donchian_lookback_bars": [24, 36, 48, 72, 96],
+    "donchian_atr_tp_multiple": [2.0, 2.5, 3.0, 4.0],
+    "donchian_atr_stop_multiple": [1.0, 1.25, 1.5, 2.0],
+    "donchian_volume_multiple": [0.75, 1.0, 1.25],
+    "donchian_atr_expansion_min": [0.75, 1.0, 1.25],
+    "donchian_atr_expansion_max": [2.5, 3.0, 4.0],
+    "donchian_confirmation_mode": ["immediate_close", "next_bar_hold"],
+    "donchian_exit_mode": ["atr_tp", "trailing_atr"],
+    "donchian_max_hold_bars": [48, 96, 144],
+    "commission_pct": [0.0025, 0.0020, 0.0015, 0.0010]
+  }
+}

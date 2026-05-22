@@ -97,14 +97,18 @@ class DonchianBreakoutStrategy:
         if diag is not None:
             diag.inc(self.strategy_id, "bars_checked")
         df = context.bars_5m
+        current_pos = context.extra.get("current_pos")
+        current_pos = int(current_pos) if current_pos is not None else None
+        available_bars = (current_pos + 1) if current_pos is not None else (len(df) if df is not None else 0)
         min_bars = max(
             int(self.cfg.lookback_bars) + 1,
             int(self.cfg.atr_period) + int(self.cfg.atr_mean_period),
             int(self.cfg.volume_lookback) + 1,
             55,
         ) + 1
-        if df is None or len(df) < min_bars:
+        if df is None or available_bars < min_bars:
             return None
+        pos = min(current_pos, len(df) - 1) if current_pos is not None else -1
 
         regime = str(context.fast_regime)
         allowed = {str(r) for r in getattr(self.cfg, "allowed_regimes", tuple(self.allowed_regimes))}
@@ -121,21 +125,35 @@ class DonchianBreakoutStrategy:
                 diag.inc(self.strategy_id, "cooldown_blocked")
             return None
 
-        high = col(df, "high")
-        low = col(df, "low")
-        close = col(df, "close")
-        volume = col(df, "volume")
-        channel = donchian_channel(
-            high,
-            low,
-            close,
-            int(self.cfg.lookback_bars),
-            use_close=bool(getattr(self.cfg, "use_close_channel", True)),
-        )
-        breakout_level = float(channel["donchian_high"].iloc[-1])
-        donchian_low = float(channel["donchian_low"].iloc[-1])
-        donchian_mid = float(channel["donchian_mid"].iloc[-1])
-        px = float(close.iloc[-1])
+        prepared_indicators = context.extra.get("prepared_indicators") or {}
+        high = prepared_indicators.get("high")
+        if high is None:
+            high = col(df, "high")
+        low = prepared_indicators.get("low")
+        if low is None:
+            low = col(df, "low")
+        close = prepared_indicators.get("close")
+        if close is None:
+            close = col(df, "close")
+        volume = prepared_indicators.get("volume")
+        if volume is None:
+            volume = col(df, "volume")
+        lookback_bars = int(self.cfg.lookback_bars)
+        use_close_channel = bool(getattr(self.cfg, "use_close_channel", True))
+        channel_key = f"donchian_{'close' if use_close_channel else 'high'}_{lookback_bars}"
+        channel = prepared_indicators.get(channel_key)
+        if channel is None:
+            channel = donchian_channel(
+                high,
+                low,
+                close,
+                lookback_bars,
+                use_close=use_close_channel,
+            )
+        breakout_level = float(channel["donchian_high"].iloc[pos])
+        donchian_low = float(channel["donchian_low"].iloc[pos])
+        donchian_mid = float(channel["donchian_mid"].iloc[pos])
+        px = float(close.iloc[pos])
         if not self._finite(breakout_level, donchian_low, donchian_mid, px) or px <= 0.0:
             return None
         if diag is not None:
@@ -148,12 +166,24 @@ class DonchianBreakoutStrategy:
             diag.inc(self.strategy_id, "breakout_pass")
         effective_breakout_level = float(staged.level) if staged is not None else breakout_level
 
-        atr_s = calc_atr(high, low, close, int(self.cfg.atr_period))
-        atr_now = float(atr_s.iloc[-1])
+        atr_period = int(self.cfg.atr_period)
+        atr_s = prepared_indicators.get(f"atr_{atr_period}")
+        if atr_s is None:
+            atr_s = calc_atr(high, low, close, atr_period)
+        atr_now = float(atr_s.iloc[pos])
         atr_mean_period = int(self.cfg.atr_mean_period)
-        atr_mean = float(atr_s.rolling(atr_mean_period, min_periods=atr_mean_period).mean().iloc[-1])
-        vwap_now = float(rolling_vwap_24h(df).iloc[-1])
-        ema50_now = float(ema(close, 50).iloc[-1])
+        atr_mean_s = prepared_indicators.get(f"atr_{atr_period}_mean_{atr_mean_period}")
+        if atr_mean_s is None:
+            atr_mean_s = atr_s.rolling(atr_mean_period, min_periods=atr_mean_period).mean()
+        atr_mean = float(atr_mean_s.iloc[pos])
+        vwap_s = prepared_indicators.get("vwap_24h")
+        if vwap_s is None:
+            vwap_s = rolling_vwap_24h(df)
+        vwap_now = float(vwap_s.iloc[pos])
+        ema50_s = prepared_indicators.get("ema_50")
+        if ema50_s is None:
+            ema50_s = ema(close, 50)
+        ema50_now = float(ema50_s.iloc[pos])
         if not self._finite(atr_now, atr_mean, vwap_now, ema50_now) or atr_now <= 0.0 or atr_mean <= 0.0:
             return None
 
@@ -169,14 +199,20 @@ class DonchianBreakoutStrategy:
             diag.inc(self.strategy_id, "atr_expansion_pass")
 
         vol_lookback = max(2, int(self.cfg.volume_lookback))
-        vol_ref = float(volume.iloc[-(vol_lookback + 1):-1].median())
-        volume_multiple = float(volume.iloc[-1]) / max(vol_ref, 1e-9)
-        if float(volume.iloc[-1]) < float(self.cfg.volume_multiple) * max(vol_ref, 1e-9):
+        vol_ref_s = prepared_indicators.get(f"volume_median_{vol_lookback}")
+        if vol_ref_s is not None:
+            vol_ref = float(vol_ref_s.iloc[pos])
+        else:
+            vol_start = max(0, pos - vol_lookback)
+            vol_ref = float(volume.iloc[vol_start:pos].median())
+        volume_now = float(volume.iloc[pos])
+        volume_multiple = volume_now / max(vol_ref, 1e-9)
+        if volume_now < float(self.cfg.volume_multiple) * max(vol_ref, 1e-9):
             return None
         if diag is not None:
             diag.inc(self.strategy_id, "volume_pass")
 
-        if not self._should_confirm(context, effective_breakout_level, float(low.iloc[-1]), px):
+        if not self._should_confirm(context, effective_breakout_level, float(low.iloc[pos]), px):
             return None
         if diag is not None:
             diag.inc(self.strategy_id, "confirmation_pass")

@@ -1456,11 +1456,18 @@ def _run_backtest_cli(argv: list[str]) -> None:
         raise last_failure
 
 
+def _run_fast_sweep_cli(argv: list[str]) -> None:
+    from backtest.fast_intraday_sweeper import run_fast_sweep_cli
+
+    run_fast_sweep_cli(argv)
+
+
 if __name__ == "__main__":
     setup_logging()
     parser = argparse.ArgumentParser(description="Trading bot runtime")
     parser.add_argument("--dry-run", action="store_true", help="Full pipeline, no orders")
     parser.add_argument("--backtest", action="store_true", help="Walk-forward backtester")
+    parser.add_argument("--fast-sweep", action="store_true", help="Fast intraday parameter sweep")
     parser.add_argument("--train-only", action="store_true", help="Train HMM and exit")
     parser.add_argument("--stress-test", action="store_true", help="Run stress testing scenarios")
     parser.add_argument("--compare", action="store_true", help="Benchmark comparisons")
@@ -1474,6 +1481,10 @@ if __name__ == "__main__":
         if args.stress_test:
             backtest_argv.append("--stress-test")
         _run_backtest_cli(backtest_argv)
+        sys.exit(0)
+
+    if args.fast_sweep:
+        _run_fast_sweep_cli(list(remaining))
         sys.exit(0)
 
     system = TradingSystem(dry_run=bool(args.dry_run), dashboard=bool(args.dashboard))
