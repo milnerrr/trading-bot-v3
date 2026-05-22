@@ -163,3 +163,60 @@ Full-window confirmation was not run. No candidate passed development and valida
   - Consider redesigning exits to avoid conservative same-bar stop-outs before further sweeping.
   - Consider adding a faster deterministic sweep harness that reuses precomputed regime states and cached bars before running large grids.
   - Move to the next candidate family if the goal is immediate promotion.
+
+## Fast harness rerun
+
+After adding the fast intraday sweep harness, the earlier sweep set was rerun with cached BTC/USD 5m bars, precomputed FastRegime, precomputed Donchian indicators, `fast_regime_only=true`, and `commission_pct=0.0025`.
+
+### One-factor and exit sweep rerun
+
+- Output directory: `data/tuning/donchian_fast_sweep_rerun_001`
+- Configs tested: 47
+- Runtime: 117.40 seconds
+- HMM skipped: true
+- Classifications:
+  - `rejected_negative`: 47
+- Positive net PnL configs: 0
+- Positive gross PnL configs: 0
+- Configs with same-bar exits <= 1: 0
+- Best net/gross config:
+  - Params: `donchian_exit_mode=trailing_atr`, `donchian_enable_trailing_atr=true`, `donchian_trailing_atr_multiple=1.0`
+  - final_equity: 1993.32
+  - net_pnl: -6.68
+  - gross_pnl: -0.99
+  - trades: 20
+  - profit_factor: 0.47
+  - same_bar_exits: 7
+  - classification: `rejected_negative`
+
+### Combined grid rerun
+
+- Output directory: `data/tuning/donchian_fast_sweep_combined_001`
+- Configs tested: 81
+- Runtime: 201.69 seconds
+- HMM skipped: true
+- Grid:
+  - `donchian_lookback_bars`: 36, 48, 72
+  - `donchian_atr_tp_multiple`: 2.0, 2.5, 3.0
+  - `donchian_atr_stop_multiple`: 1.25, 1.5, 2.0
+  - `donchian_volume_multiple`: 0.75, 1.0, 1.25
+- Classifications:
+  - `rejected_negative`: 81
+- Positive net PnL configs: 0
+- Positive gross PnL configs: 0
+- Configs with same-bar exits <= 1: 0
+- Best net/gross config:
+  - Params: `donchian_lookback_bars=72`, `donchian_atr_tp_multiple=3.0`, `donchian_atr_stop_multiple=1.25`, `donchian_volume_multiple=1.25`
+  - final_equity: 1989.78
+  - net_pnl: -10.22
+  - gross_pnl: -4.39
+  - trades: 20
+  - profit_factor: 0.24
+  - same_bar_exits: 7
+  - classification: `rejected_negative`
+
+### Fast rerun conclusion
+
+- No fast-sweep candidate qualified for exact slow validation.
+- Fee sensitivity was not rerun because every tested fast-sweep config was negative before fees.
+- Donchian remains experimental and should not be promoted or enabled by default.

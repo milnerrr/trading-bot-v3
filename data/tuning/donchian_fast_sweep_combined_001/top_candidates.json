@@ -1,0 +1,162 @@
+[
+  {
+    "candidate_id": "donchian_00001",
+    "classification": "rejected_negative",
+    "promotion_score": -30.716140257581657,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 2.0,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 36,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00002",
+    "classification": "rejected_negative",
+    "promotion_score": -30.716140257581657,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 2.0,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 48,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00003",
+    "classification": "rejected_negative",
+    "promotion_score": -31.64660947749783,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 2.0,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 72,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00004",
+    "classification": "rejected_negative",
+    "promotion_score": -34.45408582061967,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 1.5,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 72,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.5 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.5 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.5 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00005",
+    "classification": "rejected_negative",
+    "promotion_score": -34.56721247737954,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 2.0,
+      "donchian_atr_tp_multiple": 2.5,
+      "donchian_lookback_bars": 36,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00006",
+    "classification": "rejected_negative",
+    "promotion_score": -34.56721247737954,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 2.0,
+      "donchian_atr_tp_multiple": 2.5,
+      "donchian_lookback_bars": 48,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 2.5 --donchian-atr-stop-multiple 2.0 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00007",
+    "classification": "rejected_negative",
+    "promotion_score": -35.32237994161354,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 1.25,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 72,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00008",
+    "classification": "rejected_negative",
+    "promotion_score": -35.54780171085601,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 1.25,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 72,
+      "donchian_volume_multiple": 1.0,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.0 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.0 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 72 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.0 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00009",
+    "classification": "rejected_negative",
+    "promotion_score": -35.6757527664927,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 1.25,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 36,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 36 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # full"
+  },
+  {
+    "candidate_id": "donchian_00010",
+    "classification": "rejected_negative",
+    "promotion_score": -35.6757527664927,
+    "params": {
+      "commission_pct": 0.0025,
+      "donchian_atr_stop_multiple": 1.25,
+      "donchian_atr_tp_multiple": 3.0,
+      "donchian_lookback_bars": 48,
+      "donchian_volume_multiple": 1.25,
+      "phase": "combined_grid"
+    },
+    "exact_dev_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2026-02-18 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # development",
+    "exact_validation_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2025-11-18 --end 2026-02-17 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # validation",
+    "exact_full_command": "ASSET_MARKET=crypto python main.py --backtest --asset-market crypto --symbols BTC/USD --start 2024-01-01 --end 2026-05-18 --mode validation --strategy donchian_breakout --signal-timeframe 5m --commission-pct 0.0025 --fast-regime-only --donchian-lookback-bars 48 --donchian-atr-tp-multiple 3.0 --donchian-atr-stop-multiple 1.25 --donchian-volume-multiple 1.25 --compare  # full"
+  }
+]

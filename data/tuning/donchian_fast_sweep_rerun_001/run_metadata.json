@@ -1,0 +1,14 @@
+{
+  "engine": "fast_intraday_sweep",
+  "strategy": "donchian_breakout",
+  "fast_regime_only": true,
+  "hmm_skipped": true,
+  "configs_tested": 47,
+  "prepared_data": {
+    "signal_timeframe": "5m",
+    "rows": 25610
+  },
+  "promotion_score_formula": "net_pnl + average_net_trade * 10 - max_drawdown*1000 - same_bar_penalty - low_trade_count_penalty - fee_drag_penalty",
+  "suite": "earlier_one_factor_sweeps",
+  "requested_configs": 47
+}
