@@ -1,0 +1,5 @@
+# Generated artefacts (reproduce via scripts/run_reclaim_event_study.py)
+cache/
+*_event_study.csv
+*_event_summary.csv
+reclaim_run.log
