@@ -1,7 +1,7 @@
 """Tests for position_manager.py — kill switches, can_trade(), entries remaining."""
 
-from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
 

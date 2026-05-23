@@ -94,7 +94,10 @@ class MarketDataClient:
 
         tf = str(timeframe)
         if not self._crypto and tf not in {"1Min", "1Day"}:
-            logger.warning("StockDataStream supports minute/daily handlers by method; using minute bars for timeframe=%s", tf)
+            logger.warning(
+                "StockDataStream supports minute/daily handlers by method; using minute bars for timeframe=%s",
+                tf,
+            )
         symbol_list = list(symbols)
         self.stream.subscribe_bars(_on_bar, *symbol_list)
         self._ensure_stream_running()

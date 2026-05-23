@@ -121,4 +121,3 @@ class AlpacaClient:
     def get_available_margin(self) -> float:
         account = self.get_account()
         return float(getattr(account, "buying_power", 0.0))
-

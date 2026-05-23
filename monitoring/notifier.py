@@ -142,7 +142,12 @@ class EventNotifier:
         try:
             requests.post(
                 self.webhook_url,
-                json={"event_type": event.event_type, "title": event.title, "message": event.message, "payload": event.payload},
+                json={
+                    "event_type": event.event_type,
+                    "title": event.title,
+                    "message": event.message,
+                    "payload": event.payload,
+                },
                 timeout=5.0,
             )
         except Exception as exc:
@@ -165,4 +170,3 @@ class EventNotifier:
                 smtp.send_message(msg)
         except Exception as exc:
             logger.warning("email notification failed: %s", exc)
-

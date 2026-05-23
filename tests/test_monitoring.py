@@ -22,4 +22,3 @@ def test_event_notifier_rate_limit(tmp_path):
     event = NotificationEvent(event_type="data_feed_down", title="Data Feed", message="down")
     assert notifier.notify(event, ctx) is True
     assert notifier.notify(event, ctx) is False
-

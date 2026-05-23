@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional
 
-import pandas as pd
 
 import config
 from config import INTRADAY as INTRADAY_CFG
@@ -67,13 +66,13 @@ class EMAMomentumStrategy:
                 diag.inc(self.strategy_id, "cooldown_blocked")
             return None
 
-        h = col(df, "high")
-        l = col(df, "low")
+        high = col(df, "high")
+        low = col(df, "low")
         c = col(df, "close")
         v = col(df, "volume")
-        atr_s = calc_atr(h, l, c, 14)
+        atr_s = calc_atr(high, low, c, 14)
         atr_now = float(atr_s.iloc[-1])
-        adx_val = float(calc_adx(h, l, c, 14).iloc[-1])
+        adx_val = float(calc_adx(high, low, c, 14).iloc[-1])
         if adx_val <= float(self.cfg.adx_min):
             return None
         if diag is not None:
