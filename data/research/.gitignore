@@ -1,0 +1,2 @@
+# Full per-bar CSV is ~120MB; regenerate via scripts/market_opportunity_baseline.py
+market_opportunity_forward_returns.csv

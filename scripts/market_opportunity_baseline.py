@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 OUTPUT_DIR = REPO_ROOT / "data" / "research"
 
 HORIZONS = (3, 6, 12, 24, 48)
@@ -83,8 +86,16 @@ def _fetch_bars(symbol: str, start: datetime, end: datetime) -> pd.DataFrame:
 
     bt = AllocationBacktester()
     chunks: List[pd.DataFrame] = []
-    cursor = pd.Timestamp(start, tz="UTC")
-    end_ts = pd.Timestamp(end, tz="UTC")
+    cursor = pd.Timestamp(start)
+    end_ts = pd.Timestamp(end)
+    if cursor.tzinfo is None:
+        cursor = cursor.tz_localize("UTC")
+    else:
+        cursor = cursor.tz_convert("UTC")
+    if end_ts.tzinfo is None:
+        end_ts = end_ts.tz_localize("UTC")
+    else:
+        end_ts = end_ts.tz_convert("UTC")
     while cursor < end_ts:
         nxt = min(cursor + pd.DateOffset(months=1), end_ts)
         part = bt.fetch_intraday_bars(
@@ -103,16 +114,64 @@ def _fetch_bars(symbol: str, start: datetime, end: datetime) -> pd.DataFrame:
     return df
 
 
-def _compute_fast_regime(bars: pd.DataFrame, *, lookback: int = 320) -> pd.Series:
-    from core.fast_regime import FastRegimeClassifier  # noqa: WPS433
+def _compute_fast_regime(bars: pd.DataFrame) -> pd.Series:
+    """Replay ``FastRegimeClassifier`` on precomputed indicator columns."""
+    from core.fast_regime import FastRegimeClassifier, FastRegimeName, FastRegimeConfig  # noqa: WPS433
+    from core.intraday_strategies.indicators import adx as calc_adx
+    from core.intraday_strategies.indicators import atr as calc_atr
+    from core.intraday_strategies.indicators import col, rolling_vwap_24h
 
-    clf = FastRegimeClassifier()
-    names: List[str] = []
+    cfg = FastRegimeConfig()
+    high = col(bars, "high")
+    low = col(bars, "low")
+    close = col(bars, "close")
+    adx_s = calc_adx(high, low, close, 14)
+    atr_s = calc_atr(high, low, close, 14)
+    atr_mean = atr_s.rolling(20, min_periods=20).mean()
+    vwap = rolling_vwap_24h(bars)
+
+    clf = FastRegimeClassifier(cfg)
+    active_names: List[str] = []
+
+    def _raw_at(i: int) -> FastRegimeName:
+        if i + 1 < cfg.min_bars:
+            return FastRegimeName.NEUTRAL
+        adx_val = float(adx_s.iloc[i])
+        atr_now = float(atr_s.iloc[i])
+        atr_m = float(atr_mean.iloc[i])
+        if not (atr_m > 0):
+            return FastRegimeName.NEUTRAL
+        px = float(close.iloc[i])
+        vwap_now = float(vwap.iloc[i])
+        if atr_now > cfg.atr_volatile_mult * atr_m:
+            return FastRegimeName.VOLATILE_TRANSITION
+        if adx_val > cfg.adx_trend_threshold and px > vwap_now and atr_now >= atr_m:
+            return FastRegimeName.BULL_TREND
+        if adx_val > cfg.adx_trend_threshold and px < vwap_now and atr_now >= atr_m:
+            return FastRegimeName.BEAR_TREND
+        if adx_val < cfg.adx_range_threshold and atr_now <= cfg.range_atr_contract_mult * atr_m:
+            return FastRegimeName.RANGE_CRAB
+        return FastRegimeName.NEUTRAL
+
     for i in range(len(bars)):
-        start = max(0, i + 1 - lookback)
-        state = clf.update(bars.iloc[start : i + 1])
-        names.append(state.active.value)
-    return pd.Series(names, index=bars.index, name="fast_regime")
+        raw = _raw_at(i)
+        st = clf.state
+        st.raw = raw
+        st.history.append(raw)
+        if raw == st.active:
+            st.pending = None
+            st.pending_count = 0
+        elif raw == st.pending:
+            st.pending_count += 1
+        else:
+            st.pending = raw
+            st.pending_count = 1
+        if st.pending_count >= cfg.persistence_bars:
+            st.active = raw
+            st.pending = None
+            st.pending_count = 0
+        active_names.append(st.active.value)
+    return pd.Series(active_names, index=bars.index, name="fast_regime")
 
 
 def _enrich_features(bars: pd.DataFrame) -> pd.DataFrame:
@@ -142,22 +201,24 @@ def _enrich_features(bars: pd.DataFrame) -> pd.DataFrame:
     roll_max = volume.rolling(win, min_periods=288).max()
     span = (roll_max - roll_min).replace(0, np.nan)
     out["volume_pct"] = ((volume - roll_min) / span).clip(0.0, 1.0)
-    out["vol_bucket"] = pd.qcut(
-        out["atr_ratio"].replace([np.inf, -np.inf], np.nan),
-        q=3,
-        labels=["low_vol", "mid_vol", "high_vol"],
-        duplicates="drop",
-    )
-    out["volume_bucket"] = pd.qcut(
-        out["volume_pct"],
-        q=3,
-        labels=["low_vol_pct", "mid_vol_pct", "high_vol_pct"],
-        duplicates="drop",
-    )
+
+    def _tertile_bucket(series: pd.Series, labels: Tuple[str, str, str]) -> pd.Series:
+        pct = series.replace([np.inf, -np.inf], np.nan).rank(pct=True, method="average")
+        return pd.cut(
+            pct,
+            bins=[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0001],
+            labels=list(labels),
+            include_lowest=True,
+        )
+
+    out["vol_bucket"] = _tertile_bucket(out["atr_ratio"], ("low_vol", "mid_vol", "high_vol"))
+    out["volume_bucket"] = _tertile_bucket(out["volume_pct"], ("low_vol_pct", "mid_vol_pct", "high_vol_pct"))
     return out
 
 
-def _forward_metrics(close: np.ndarray, high: np.ndarray, low: np.ndarray, h: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _forward_metrics(
+    close: np.ndarray, high: np.ndarray, low: np.ndarray, h: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     c = pd.Series(close, dtype=float)
     hi = pd.Series(high, dtype=float)
     lo = pd.Series(low, dtype=float)
@@ -310,8 +371,9 @@ def _write_report(bar_df: pd.DataFrame, summary: pd.DataFrame, path: Path) -> No
     all_sum = summary.loc[all_mask].sort_values("horizon_bars")
     if not all_sum.empty:
         best_ratio = all_sum.loc[all_sum["mfe_mae_ratio"].idxmax()]
+        n_bars = int(all_sum["sample_count"].iloc[0])
         lines.append(
-            f"- Unconditional sample: {int(all_sum['sample_count'].iloc[0]):,} bars with complete 48-bar forward windows."
+            f"- Unconditional sample: {n_bars:,} bars with complete 48-bar forward windows."
         )
         for _, r in all_sum.iterrows():
             h = int(r["horizon_bars"])
