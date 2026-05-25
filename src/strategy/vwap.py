@@ -41,4 +41,3 @@ class VWAPCalculator:
         if self._volume_sum <= 0:
             return None
         return self._price_volume_sum / self._volume_sum
-

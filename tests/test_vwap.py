@@ -52,4 +52,3 @@ def test_vwap_zero_volume_bar_does_not_crash(calc):
         calc.update(make_bar(102.0, 98.0, 100.0, 0))
     except ZeroDivisionError:
         pytest.fail("VWAPCalculator raised ZeroDivisionError on zero-volume bar")
-

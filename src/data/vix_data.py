@@ -48,4 +48,3 @@ class VIXDataClient:
         except Exception as exc:
             LOGGER.warning("VIX moving-average fetch failed: %s", exc)
             return self._last_value
-

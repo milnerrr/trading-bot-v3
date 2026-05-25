@@ -99,7 +99,13 @@ def _exit_price(
     return 0.0, ""
 
 
-def _trade_row(position: SimPosition, exit_time: datetime, exit_price: float, pnl: float, reason: str) -> dict[str, object]:
+def _trade_row(
+    position: SimPosition,
+    exit_time: datetime,
+    exit_price: float,
+    pnl: float,
+    reason: str,
+) -> dict[str, object]:
     return {
         "entry_time": position.entry_time.isoformat(),
         "exit_time": exit_time.isoformat(),
@@ -169,4 +175,3 @@ def cli() -> None:
 
 if __name__ == "__main__":
     cli()
-

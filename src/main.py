@@ -236,7 +236,13 @@ async def shutdown(runtime: dict[str, Any]) -> None:
     runtime["order_manager"].cancel_all_orders()
     runtime["executor"].flatten_eod()
     summary = runtime["risk_manager"].get_session_summary()
-    await runtime["notifier"].session_end(summary["session_pnl"], summary["trade_count"], 0, 0, runtime["alpaca_client"].get_equity())
+    await runtime["notifier"].session_end(
+        summary["session_pnl"],
+        summary["trade_count"],
+        0,
+        0,
+        runtime["alpaca_client"].get_equity(),
+    )
 
 
 def cli() -> None:
@@ -248,4 +254,3 @@ def cli() -> None:
 
 if __name__ == "__main__":
     cli()
-

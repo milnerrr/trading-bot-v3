@@ -97,4 +97,3 @@ class OrderManager:
         if OrderSide is None:
             return side_lower
         return OrderSide.BUY if side_lower in {"buy", "long"} else OrderSide.SELL
-

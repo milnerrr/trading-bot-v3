@@ -60,4 +60,3 @@ class NoiseBoundaryCalculator:
         if current_price < lower:
             return SHORT
         return NONE
-

@@ -41,4 +41,3 @@ def setup_logger(name: str = "spy_bot", log_file: str = "logs/bot.log") -> loggi
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
     return logger
-

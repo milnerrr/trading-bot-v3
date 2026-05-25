@@ -83,7 +83,13 @@ class SignalEngine:
 
         if signal != NONE and self.notifier is not None:
             self._fire_and_forget(
-                self.notifier.signal_fired(raw_signal, current_price, boundaries["upper"], boundaries["lower"], vix_spot)
+                self.notifier.signal_fired(
+                    raw_signal,
+                    current_price,
+                    boundaries["upper"],
+                    boundaries["lower"],
+                    vix_spot,
+                )
             )
         return signal
 
@@ -105,14 +111,16 @@ class SignalEngine:
             if session_vwap is not None:
                 floor_values.append(float(session_vwap))
             if current_price < max(floor_values):
-                return True, "vwap_exit" if session_vwap is not None and current_price < session_vwap else "boundary_stop"
+                reason = "vwap_exit" if session_vwap is not None and current_price < session_vwap else "boundary_stop"
+                return True, reason
 
         if position_side == "short":
             ceiling_values = [float(boundaries["upper"])]
             if session_vwap is not None:
                 ceiling_values.append(float(session_vwap))
             if current_price > min(ceiling_values):
-                return True, "vwap_exit" if session_vwap is not None and current_price > session_vwap else "boundary_stop"
+                reason = "vwap_exit" if session_vwap is not None and current_price > session_vwap else "boundary_stop"
+                return True, reason
 
         return False, ""
 
@@ -145,4 +153,3 @@ class SignalEngine:
             asyncio.create_task(coro)
         except RuntimeError:
             LOGGER.debug("No running event loop for notification task")
-

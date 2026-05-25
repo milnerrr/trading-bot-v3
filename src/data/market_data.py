@@ -48,4 +48,3 @@ class MarketDataService:
             self._session_date = bar_time.date()
         if bar_time >= session_open:
             self.session_bars.append(bar)
-

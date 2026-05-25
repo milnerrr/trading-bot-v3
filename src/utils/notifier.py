@@ -81,7 +81,10 @@ class DiscordNotifier:
                 {
                     "title": title,
                     "color": colour if colour is not None else COLOURS.get(event, 0x95A5A6),
-                    "fields": [{"name": str(key), "value": str(value), "inline": False} for key, value in fields.items()],
+                    "fields": [
+                        {"name": str(key), "value": str(value), "inline": False}
+                        for key, value in fields.items()
+                    ],
                     "timestamp": datetime.now(tz=NY_TZ).isoformat(),
                 }
             ],
@@ -200,7 +203,12 @@ class DiscordNotifier:
         await self.notify(
             NotifyEvent.STOP_TRIGGERED,
             "Stop Triggered",
-            {"Symbol": symbol, "Side": side, "Stop Price": self._money(stop_price), "Fill Price": self._money(fill_price)},
+            {
+                "Symbol": symbol,
+                "Side": side,
+                "Stop Price": self._money(stop_price),
+                "Fill Price": self._money(fill_price),
+            },
         )
 
     async def risk_rejected(self, reason: str, symbol: str, side: str, proposed_notional: float) -> None:
@@ -214,7 +222,11 @@ class DiscordNotifier:
         await self.notify(
             NotifyEvent.DAILY_LOSS_HALT,
             "HALTED - Daily Loss Limit",
-            {"Session P&L": self._money(session_pnl), "Limit": self._money(limit_usd), "Equity": self._money(equity)},
+            {
+                "Session P&L": self._money(session_pnl),
+                "Limit": self._money(limit_usd),
+                "Equity": self._money(equity),
+            },
         )
 
     async def vix_emergency(self, vix_spot: float, threshold: float) -> None:
@@ -225,7 +237,11 @@ class DiscordNotifier:
         )
 
     async def bot_error(self, error_type: str, message: str, module: str) -> None:
-        await self.notify(NotifyEvent.BOT_ERROR, "Bot Error", {"Type": error_type, "Message": message, "Module": module})
+        await self.notify(
+            NotifyEvent.BOT_ERROR,
+            "Bot Error",
+            {"Type": error_type, "Message": message, "Module": module},
+        )
 
     async def regime_change(self, vix_spot: float, previous_regime: str, new_regime: str) -> None:
         await self.notify(
@@ -249,4 +265,3 @@ class DiscordNotifier:
     @staticmethod
     def _money(value: float) -> str:
         return f"${value:,.2f}"
-

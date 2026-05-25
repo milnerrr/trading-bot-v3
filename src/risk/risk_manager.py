@@ -144,8 +144,11 @@ class RiskManager:
         if self.notifier is None:
             return
         if reason == "daily_loss":
-            limit = limit_usd if limit_usd is not None else self._daily_loss_limit_usd(self.config.get("risk_manager", {}))
-            self._fire_and_forget(self.notifier.daily_loss_halt(self.session_pnl_usd, -abs(limit), self.session_start_equity))
+            risk_cfg = self.config.get("risk_manager", {})
+            limit = limit_usd if limit_usd is not None else self._daily_loss_limit_usd(risk_cfg)
+            self._fire_and_forget(
+                self.notifier.daily_loss_halt(self.session_pnl_usd, -abs(limit), self.session_start_equity)
+            )
         elif reason == "vix_emergency":
             self._fire_and_forget(self.notifier.vix_emergency(vix_spot, threshold))
 
@@ -174,4 +177,3 @@ class RiskManager:
             asyncio.create_task(coro)
         except RuntimeError:
             LOGGER.debug("No running event loop for risk notification")
-

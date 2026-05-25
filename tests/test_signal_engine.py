@@ -13,7 +13,7 @@ NY_TZ = pytz.timezone("America/New_York")
 
 
 def ny_time(hour, minute):
-    return datetime.now(NY_TZ).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return NY_TZ.localize(datetime(2026, 1, 5, hour, minute, 0))
 
 
 @pytest.fixture
@@ -139,4 +139,3 @@ def test_conflicting_signal_short_when_long(engine, mock_noise_calc):
         pos,
     )
     assert signal == "REVERSE_SHORT"
-

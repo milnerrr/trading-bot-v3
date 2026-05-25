@@ -65,4 +65,3 @@ def is_signal_check_time(dt: datetime) -> bool:
 def should_enter_today(dt: datetime | None = None) -> bool:
     now = to_et(dt)
     return is_market_open(now) and now.time() <= LAST_ENTRY_TIME
-

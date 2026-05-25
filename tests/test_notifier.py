@@ -83,4 +83,3 @@ async def test_regime_change_notification(notifier):
     with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
         await notifier.regime_change(41.0, "ELEVATED", "EXTREME")
         mock_notify.assert_called_once()
-

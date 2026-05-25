@@ -130,4 +130,3 @@ class AlpacaClient:
         if DataFeed is None:
             return feed
         return DataFeed.SIP if feed.lower() == "sip" else DataFeed.IEX
-

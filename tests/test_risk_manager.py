@@ -122,4 +122,3 @@ def test_session_summary_keys(rm):
     summary = rm.get_session_summary()
     for key in ["session_pnl", "trade_count", "is_halted", "session_start_equity"]:
         assert key in summary
-

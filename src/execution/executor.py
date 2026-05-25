@@ -55,7 +55,12 @@ class Executor:
 
         order = self.order_manager.submit_market_order(symbol, qty, side)
         order_id = str(getattr(order, "id", ""))
-        self.entry_orders[order_id] = {"symbol": symbol, "qty": qty, "side": side, "trail_percent": boundary_pct * 100.0}
+        self.entry_orders[order_id] = {
+            "symbol": symbol,
+            "qty": qty,
+            "side": side,
+            "trail_percent": boundary_pct * 100.0,
+        }
         LOGGER.info("Submitted %s market order for %s qty=%s id=%s", side, symbol, qty, order_id)
         if self.notifier is not None:
             self._fire_and_forget(self.notifier.order_submitted(symbol, side, qty, "market", order_id))
@@ -121,4 +126,3 @@ class Executor:
             asyncio.create_task(coro)
         except RuntimeError:
             LOGGER.debug("No running event loop for executor notification")
-

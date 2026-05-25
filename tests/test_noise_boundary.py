@@ -31,7 +31,8 @@ def test_boundary_calculation_known_returns(calculator, normal_daily_bars):
     assert abs(result["avg_daily_return"] - 0.01) < 0.001
 
 
-def test_boundary_symmetry(calculator, normal_daily_bars):
+def test_boundary_symmetry_without_gap_adjustment(normal_daily_bars):
+    calculator = NoiseBoundaryCalculator(lookback_days=14, gap_adjustment_enabled=False)
     result = calculator.calculate_boundaries(normal_daily_bars, 500.0)
     assert abs((result["upper"] - 500.0) - (500.0 - result["lower"])) < 0.001
 
@@ -74,4 +75,3 @@ def test_gap_up_widens_lower_boundary(calculator, normal_daily_bars):
     no_gap = NoiseBoundaryCalculator(lookback_days=14, gap_adjustment_enabled=False)
     result_no_gap = no_gap.calculate_boundaries(normal_daily_bars, today_open)
     assert result["lower"] < result_no_gap["lower"]
-
