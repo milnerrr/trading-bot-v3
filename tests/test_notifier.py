@@ -1,185 +1,85 @@
-"""Tests for notifier.py — Discord message formatting (mock webhook)."""
+"""Tests for DiscordNotifier. No real webhook calls."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import config
-from notifier import Notifier
+from src.utils.notifier import DiscordNotifier
 
 
 @pytest.fixture
 def notifier():
-    """Create a Notifier using DISCORD_WEBHOOK_URL from .env when set."""
-    url = config.DISCORD_URL or "https://discord.com/api/webhooks/test/fake"
-    return Notifier(webhook_url=url)
+    return DiscordNotifier(webhook_url="https://discord.com/api/webhooks/test/test", enabled=True)
 
 
-def test_notify_entry(notifier):
-    """notify_entry should construct and send an embed without crashing."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_entry(
-            symbol="TSLA", side="long", entry=250.0,
-            stop=245.0, target=257.5, entries_remaining_today=7,
-        )
-
-        MockWebhook.assert_called_once()
-        mock_instance.add_embed.assert_called_once()
-        mock_instance.execute.assert_called_once()
+@pytest.fixture
+def disabled_notifier():
+    return DiscordNotifier(webhook_url="https://discord.com/api/webhooks/test/test", enabled=False)
 
 
-def test_notify_exit_profit(notifier):
-    """notify_exit with positive P&L."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_exit(symbol="TSLA", pnl=50.0, reason="target")
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_notify_sends_post_when_enabled(notifier):
+    with patch("aiohttp.ClientSession.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value.__aenter__ = AsyncMock(return_value=MagicMock(status=204))
+        mock_post.return_value.__aexit__ = AsyncMock(return_value=False)
+        await notifier.notify("test_event", "Test Title", {"Field": "Value"}, colour=0x2ECC71)
+        mock_post.assert_called_once()
 
 
-def test_notify_exit_loss(notifier):
-    """notify_exit with negative P&L."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_exit(symbol="NVDA", pnl=-20.0, reason="stop")
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_disabled_notifier_does_not_call_webhook(disabled_notifier):
+    with patch("aiohttp.ClientSession.post", new_callable=AsyncMock) as mock_post:
+        await disabled_notifier.notify("test_event", "Title", {})
+        mock_post.assert_not_called()
 
 
-def test_notify_kill_switch(notifier):
-    """notify_kill_switch should send an orange warning embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_kill_switch(reason="Daily loss limit", day_pnl=-96.0)
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_session_start_notification_sends(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.session_start(20000.0, 80000.0, 610.0, 590.0, 18.4, "NORMAL")
+        mock_notify.assert_called_once()
+        assert mock_notify.call_args[0][0] == "session_start"
 
 
-def test_notify_eod_summary(notifier):
-    """notify_eod_summary should send a summary embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_eod_summary(
-            trades=5, wins=3, losses=2,
-            total_pnl=120.0, win_rate=0.6, day_trades_opened=2,
-        )
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_position_closed_profit_uses_green(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.position_closed("SPY", "long", 598.0, 602.0, 50, 200.0, 0.67, "vwap_exit")
+        assert mock_notify.call_args.kwargs["colour"] == 0x2ECC71
 
 
-def test_no_webhook_url():
-    """Should not crash when webhook URL is not set."""
-    n = Notifier(webhook_url=None)
-    # These should all be no-ops, not errors
-    n.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 5)
-    n.notify_exit("TSLA", 50.0, "target")
-    n.notify_kill_switch("test", -50.0)
-    n.notify_eod_summary(0, 0, 0, 0.0, 0.0, 0)
-    n.notify_active_symbols([], ["TSLA", "NVDA"])
-    n.notify_market_open(mode="paper", capital_usd=1000, entries_remaining_today=10, max_entries_per_day=10)
-    n.notify_bot_started(
-        mode="paper",
-        watchlist=["TSLA"],
-        bot_log_basename="bot_test.log",
-        assessment_log_basename="assessments_test.log",
-    )
-    n.notify_bot_stopped("SIGINT")
+@pytest.mark.asyncio
+async def test_position_closed_loss_uses_red(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.position_closed("SPY", "long", 598.0, 594.0, 50, -200.0, -0.67, "boundary_stop")
+        assert mock_notify.call_args.kwargs["colour"] == 0xE74C3C
 
 
-def test_notify_active_symbols(notifier):
-    """notify_active_symbols should send an embed with active list and watchlist."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_active_symbols(
-            ["TSLA", "NVDA"],
-            ["TSLA", "NVDA", "AMD"],
-            scan_label="Pre-market scan (08:00 ET)",
-        )
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_daily_loss_halt_notification(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.daily_loss_halt(-410.0, -400.0, 20000.0)
+        assert "daily_loss_halt" in str(mock_notify.call_args)
 
 
-def test_notify_market_open(notifier):
-    """notify_market_open should send a green session embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_market_open(
-            mode="paper",
-            capital_usd=1000,
-            entries_remaining_today=10,
-            max_entries_per_day=10,
-        )
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_webhook_failure_does_not_raise(notifier):
+    with patch("aiohttp.ClientSession.post", side_effect=Exception("Network error")):
+        try:
+            await notifier.notify("test_event", "Title", {})
+        except Exception:
+            pytest.fail("DiscordNotifier raised an exception on webhook failure")
 
 
-def test_notify_bot_started(notifier):
-    """notify_bot_started should send session lifecycle embed with log basenames."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_bot_started(
-            mode="paper",
-            watchlist=["TSLA", "NVDA"],
-            bot_log_basename="bot_20260505_120000.log",
-            assessment_log_basename="assessments_20260505_120000.log",
-        )
-        mock_instance.add_embed.assert_called_once()
+@pytest.mark.asyncio
+async def test_vix_emergency_notification(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.vix_emergency(65.0, 60.0)
+        assert "vix_emergency" in str(mock_notify.call_args)
 
 
-def test_notify_bot_stopped(notifier):
-    """notify_bot_stopped should send shutdown reason embed."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_instance.execute.return_value = mock_response
-
-        notifier.notify_bot_stopped("SIGTERM")
-        mock_instance.add_embed.assert_called_once()
-
-
-def test_discord_failure_graceful(notifier):
-    """Should not crash when Discord returns an error."""
-    with patch("notifier.DiscordWebhook") as MockWebhook:
-        mock_instance = MockWebhook.return_value
-        mock_instance.execute.side_effect = Exception("Connection refused")
-
-        # Should log error but not raise
-        notifier.notify_entry("TSLA", "long", 250.0, 245.0, 257.5, 5)
-
-
-@pytest.mark.skipif(
-    not config.DISCORD_URL,
-    reason="DISCORD_WEBHOOK_URL not set (copy .env.example to .env and fill in)",
-)
-def test_live_discord_webhook_from_env():
-    """Sends one real embed to the webhook from .env (no mock)."""
-    n = Notifier(webhook_url=config.DISCORD_URL)
-    n.notify_exit(symbol="TEST-BOT", pnl=0.0, reason="pytest: live Discord webhook check")
+@pytest.mark.asyncio
+async def test_regime_change_notification(notifier):
+    with patch.object(notifier, "notify", new_callable=AsyncMock) as mock_notify:
+        await notifier.regime_change(41.0, "ELEVATED", "EXTREME")
+        mock_notify.assert_called_once()
