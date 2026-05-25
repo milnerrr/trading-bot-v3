@@ -23,3 +23,7 @@ data/backtest_cache/
 # Logs
 *.log
 backtest_logs/
+logs/
+
+# Archived legacy implementation is retained in git but ignored by new tooling.
+archive/
