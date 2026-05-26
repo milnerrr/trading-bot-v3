@@ -28,12 +28,12 @@
   },
   "parameter_grid": {
     "noise_boundary.lookback_days": [7, 14],
-    "position_sizing.target_daily_vol_pct": [1.0, 2.0],
-    "risk_manager.max_daily_loss_pct": [1.0, 2.0],
+    "position_sizing.target_daily_vol_pct": [1.0],
+    "risk_manager.max_daily_loss_pct": [1.0],
     "risk_manager.hard_stop_pct": [0.5, 1.0],
     "risk_manager.vix_elevated_threshold": [30, 40, 50],
     "risk_manager.vix_elevated_size_multiplier": [0.5, 1.0, 1.5],
-    "risk_manager.max_vix_regime_entry": [40, 60]
+    "risk_manager.max_vix_regime_entry": [40, 60, 80]
   },
   "execution_model": {
     "fill_model": "next_bar_open",
