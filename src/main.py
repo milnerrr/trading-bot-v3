@@ -1,6 +1,16 @@
 """Runtime orchestrator for the SPY Noise-Boundary Intraday Momentum bot."""
 
+# flake8: noqa: E402
+
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Running as `python src/main.py` puts `src/` on sys.path, not the repo root.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import argparse
 import asyncio
@@ -8,7 +18,6 @@ import json
 import os
 import signal
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -27,7 +36,7 @@ from src.utils.market_hours import is_signal_check_time, minutes_to_close, to_et
 from src.utils.notifier import DiscordNotifier
 
 
-CONFIG_PATH = Path("config/strategy_config.json")
+CONFIG_PATH = _REPO_ROOT / "config" / "strategy_config.json"
 
 
 @dataclass

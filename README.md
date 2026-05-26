@@ -25,8 +25,11 @@ Fill in `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`, and optional Discord settings in 
 ## Run
 
 ```bash
+# From the repository root (recommended):
 python main.py --dry-run
-python src/main.py
+
+# These also work from the repo root:
+python src/main.py --dry-run
 python scripts/backtest.py --symbol SPY --start 2020-01-01
 ```
 
