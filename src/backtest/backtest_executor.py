@@ -1,0 +1,181 @@
+"""Backtest executor that mirrors live signal/order flow."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+
+@dataclass
+class _ActiveTrade:
+    symbol: str
+    side: str
+    qty: int
+    entry_price: float
+    entry_time: datetime
+    fold_id: int | None = None
+    window_type: str | None = None
+    params_hash: str | None = None
+
+
+class BacktestExecutor:
+    """Connects signal decisions, risk checks, order simulation, and logs."""
+
+    def __init__(self, broker, order_manager, risk_manager, config) -> None:
+        self.broker = broker
+        self.order_manager = order_manager
+        self.risk_manager = risk_manager
+        self.config = config
+        self._trade_log: list[dict[str, Any]] = []
+        self._order_log: list[dict[str, Any]] = []
+        self._pending_entries: dict[str, dict[str, Any]] = {}
+        self._pending_exits: dict[str, str] = {}
+        self._active_trade: _ActiveTrade | None = None
+        self._context: dict[str, Any] = {"run_id": None, "fold_id": None, "window_type": None, "params_hash": None}
+
+    def set_context(self, *, run_id=None, fold_id=None, window_type=None, params_hash=None) -> None:
+        self._context = {
+            "run_id": run_id,
+            "fold_id": fold_id,
+            "window_type": window_type,
+            "params_hash": params_hash,
+        }
+
+    def handle_signal(self, signal: str, bar, boundaries: dict, vwap: float | None, vix: float) -> None:
+        _ = vwap
+        if signal == "NONE":
+            return
+        if signal.startswith("REVERSE"):
+            self.handle_exit("signal_reversal", bar)
+            signal = "LONG" if signal == "REVERSE_LONG" else "SHORT"
+
+        side = "buy" if signal == "LONG" else "sell"
+        current_price = float(bar["close"])
+        daily_vol = max(float(boundaries.get("avg_daily_return", 0.01) or 0.01), 0.0001)
+        equity = float(self.broker.get_equity())
+        qty = int(self.risk_manager.calculate_position_size(equity, current_price, daily_vol, float(vix)))
+        notional = qty * current_price
+        approved, reason = self.risk_manager.check_order(
+            symbol=self.config["symbol"],
+            qty=qty,
+            side=side,
+            notional_usd=notional,
+            is_exit=False,
+            vix_spot=float(vix),
+        )
+        if not approved or qty <= 0:
+            self._order_log.append(
+                {
+                    "order_id": None,
+                    "status": "rejected",
+                    "reason": reason or "qty_zero",
+                    "signal": signal,
+                    "timestamp": bar["timestamp_et"].isoformat(),
+                }
+            )
+            return
+
+        order = self.order_manager.submit_market_order(self.config["symbol"], qty, side)
+        self._pending_entries[order.order_id] = {
+            "signal": signal,
+            "bar_time": bar["timestamp_et"].to_pydatetime(),
+            "qty": qty,
+        }
+        self._order_log.append(
+            {
+                "order_id": order.order_id,
+                "symbol": self.config["symbol"],
+                "side": side,
+                "qty": qty,
+                "status": order.status,
+                "signal": signal,
+                "timestamp": bar["timestamp_et"].isoformat(),
+            }
+        )
+
+    def handle_exit(self, exit_reason: str, bar) -> None:
+        position = self.broker.get_position(self.config["symbol"])
+        if position is None:
+            return
+        order = self.order_manager.close_position(self.config["symbol"])
+        if order is None:
+            return
+        order.exit_reason = exit_reason
+        self._pending_exits[order.order_id] = exit_reason
+        self._order_log.append(
+            {
+                "order_id": order.order_id,
+                "symbol": self.config["symbol"],
+                "side": order.side,
+                "qty": order.qty,
+                "status": order.status,
+                "signal": "EXIT",
+                "exit_reason": exit_reason,
+                "timestamp": bar["timestamp_et"].isoformat(),
+            }
+        )
+
+    def process_fills(self, current_bar, next_bar) -> None:
+        fills = self.order_manager.process_pending_orders(current_bar, next_bar)
+        for fill in fills:
+            if fill.order_id in self._pending_entries:
+                signal = self._pending_entries.pop(fill.order_id)["signal"]
+                self._active_trade = _ActiveTrade(
+                    symbol=fill.symbol,
+                    side="LONG" if signal == "LONG" else "SHORT",
+                    qty=int(fill.qty),
+                    entry_price=float(fill.fill_price),
+                    entry_time=fill.filled_at,
+                    fold_id=self._context["fold_id"],
+                    window_type=self._context["window_type"],
+                    params_hash=self._context["params_hash"],
+                )
+            elif fill.order_id in self._pending_exits and self._active_trade is not None:
+                reason = self._pending_exits.pop(fill.order_id)
+                side_mult = 1.0 if self._active_trade.side == "LONG" else -1.0
+                pnl = (float(fill.fill_price) - self._active_trade.entry_price) * self._active_trade.qty * side_mult
+                hold_minutes = (fill.filled_at - self._active_trade.entry_time).total_seconds() / 60.0
+                self.risk_manager.update_pnl(pnl)
+                self._trade_log.append(
+                    {
+                        "run_id": self._context["run_id"],
+                        "fold_id": self._active_trade.fold_id,
+                        "window_type": self._active_trade.window_type,
+                        "symbol": fill.symbol,
+                        "side": self._active_trade.side,
+                        "entry_time": self._active_trade.entry_time.isoformat(),
+                        "exit_time": fill.filled_at.isoformat(),
+                        "entry_price": self._active_trade.entry_price,
+                        "exit_price": float(fill.fill_price),
+                        "qty": self._active_trade.qty,
+                        "notional": self._active_trade.qty * self._active_trade.entry_price,
+                        "pnl_usd": pnl,
+                        "pnl_pct": (
+                            (float(fill.fill_price) / self._active_trade.entry_price) - 1.0
+                        )
+                        * 100.0
+                        * side_mult,
+                        "exit_reason": reason,
+                        "holding_minutes": hold_minutes,
+                        "params_hash": self._active_trade.params_hash,
+                    }
+                )
+                self._active_trade = None
+
+            for order_entry in reversed(self._order_log):
+                if order_entry.get("order_id") == fill.order_id:
+                    order_entry["status"] = "filled"
+                    order_entry["filled_at"] = fill.filled_at.isoformat()
+                    order_entry["fill_price"] = float(fill.fill_price)
+                    break
+
+    def force_flat(self, reason: str, bar, next_bar=None) -> None:
+        _ = next_bar
+        self.handle_exit(reason, bar)
+
+    def get_trade_log(self) -> list[dict]:
+        return list(self._trade_log)
+
+    def get_order_log(self) -> list[dict]:
+        return list(self._order_log)
