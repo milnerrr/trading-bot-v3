@@ -10,7 +10,12 @@ import pandas as pd
 from dotenv import load_dotenv
 
 try:  # pragma: no cover - exercised only when alpaca-py is installed and credentials exist
-    from alpaca.data import StockDataStream, StockHistoricalDataClient
+    from alpaca.data import StockHistoricalDataClient
+    try:
+        # alpaca-py >=0.40 moved live streams under alpaca.data.live.
+        from alpaca.data import StockDataStream
+    except ImportError:
+        from alpaca.data.live import StockDataStream
     from alpaca.data.enums import DataFeed
     from alpaca.data.requests import StockBarsRequest
     from alpaca.data.timeframe import TimeFrame
