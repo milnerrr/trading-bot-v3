@@ -48,6 +48,18 @@ class BacktestDataProvider:
         self.config = config
         self._frames: _DataFrames | None = None
         self._shortened_sessions: set[date] = set()
+        # ---- Performance caches (populated lazily in load_data) ----
+        # Per-session minute-bar slices keyed by date. Built once after load_data
+        # so ~50k callers across a sweep don't each do a full DataFrame scan.
+        self._session_bars_cache: dict[date, pd.DataFrame] = {}
+        # Sorted daily dates + their positional index for O(log n) lookups.
+        self._daily_dates: list[date] = []
+        self._vix_dates: list[date] = []
+        # Small dict caches for hot scalar lookups.
+        self._today_open_cache: dict[date, float] = {}
+        self._vix_close_cache: dict[date, float] = {}
+        self._previous_close_cache: dict[date, float] = {}
+        self._trading_sessions_all: list[date] | None = None
 
     def load_data(self) -> None:
         data_cfg = self.config.get("data", {})
@@ -73,6 +85,25 @@ class BacktestDataProvider:
             vix_daily=vix_daily.sort_values("date").reset_index(drop=True),
         )
         self._detect_shortened_sessions()
+        self._build_caches()
+
+    def _build_caches(self) -> None:
+        """Precompute per-session slices and sorted date arrays.
+
+        Called once at end of load_data. Makes subsequent get_session_bars /
+        get_daily_bars_before / get_vix_for_date calls O(1) or O(log n) instead
+        of O(rows) full DataFrame scans.
+        """
+        assert self._frames is not None
+        minute = self._frames.minute
+        # Build per-session DataFrames in a single groupby pass. Parent is already
+        # sorted by timestamp_utc so sort=False preserves chronological order.
+        session_dates_arr = minute["timestamp_et"].dt.date.to_numpy()
+        for sess_date, group in minute.groupby(session_dates_arr, sort=False):
+            self._session_bars_cache[sess_date] = group.reset_index(drop=True)
+        self._trading_sessions_all = sorted(self._session_bars_cache.keys())
+        self._daily_dates = list(self._frames.daily["date"].tolist())
+        self._vix_dates = list(self._frames.vix_daily["date"].tolist())
 
     def get_minute_bars(self, start_dt: Any, end_dt: Any) -> pd.DataFrame:
         minute = self._minute_df()
@@ -88,35 +119,79 @@ class BacktestDataProvider:
             raise ValueError("lookback_days must be positive")
         daily = self._daily_df()
         as_of = _as_date(as_of_date)
-        rows = daily.loc[daily["date"] < as_of]
-        return rows.tail(lookback_days).copy().reset_index(drop=True)
+        if not self._daily_dates:
+            # Fallback (provider used without load_data / caches not built).
+            rows = daily.loc[daily["date"] < as_of]
+            return rows.tail(lookback_days).copy().reset_index(drop=True)
+        import bisect
+        end_idx = bisect.bisect_left(self._daily_dates, as_of)
+        start_idx = max(0, end_idx - lookback_days)
+        if start_idx >= end_idx:
+            return daily.iloc[0:0].copy().reset_index(drop=True)
+        return daily.iloc[start_idx:end_idx].copy().reset_index(drop=True)
 
     def get_session_bars(self, session_date: Any) -> pd.DataFrame:
-        minute = self._minute_df()
         session = _as_date(session_date)
+        cached = self._session_bars_cache.get(session)
+        if cached is not None:
+            return cached.copy()
+        # Fallback for tests that construct provider state without load_data.
+        minute = self._minute_df()
         return minute.loc[minute["timestamp_et"].dt.date == session].copy().reset_index(drop=True)
 
     def get_today_open(self, session_date: Any) -> float:
-        session_bars = self.get_session_bars(session_date)
+        session = _as_date(session_date)
+        cached = self._today_open_cache.get(session)
+        if cached is not None:
+            return cached
+        session_bars = self.get_session_bars(session)
         if session_bars.empty:
             raise ValueError(f"No minute bars found for session {session_date}")
-        return float(session_bars["open"].iloc[0])
+        value = float(session_bars["open"].iloc[0])
+        self._today_open_cache[session] = value
+        return value
 
     def get_previous_close(self, session_date: Any) -> float:
-        daily = self._daily_df()
         session = _as_date(session_date)
-        prior = daily.loc[daily["date"] < session]
-        if prior.empty:
-            raise ValueError(f"No daily bars before {session}")
-        return float(prior["close"].iloc[-1])
+        cached = self._previous_close_cache.get(session)
+        if cached is not None:
+            return cached
+        daily = self._daily_df()
+        if not self._daily_dates:
+            prior = daily.loc[daily["date"] < session]
+            if prior.empty:
+                raise ValueError(f"No daily bars before {session}")
+            value = float(prior["close"].iloc[-1])
+        else:
+            import bisect
+            idx = bisect.bisect_left(self._daily_dates, session)
+            if idx == 0:
+                raise ValueError(f"No daily bars before {session}")
+            value = float(daily.iloc[idx - 1]["close"])
+        self._previous_close_cache[session] = value
+        return value
 
     def get_vix_for_date(self, session_date: Any) -> float:
-        vix = self._vix_df()
         session = _as_date(session_date)
-        prior = vix.loc[vix["date"] <= session]
-        if prior.empty:
-            raise ValueError(f"No VIX bars on or before {session}")
-        return float(prior["close"].iloc[-1])
+        cached = self._vix_close_cache.get(session)
+        if cached is not None:
+            return cached
+        vix = self._vix_df()
+        if not self._vix_dates:
+            prior = vix.loc[vix["date"] <= session]
+            if prior.empty:
+                raise ValueError(f"No VIX bars on or before {session}")
+            value = float(prior["close"].iloc[-1])
+        else:
+            import bisect
+            # bisect_right gives insertion point after equal entries, so idx-1
+            # is the largest date <= session (matches original `<= session`).
+            idx = bisect.bisect_right(self._vix_dates, session)
+            if idx == 0:
+                raise ValueError(f"No VIX bars on or before {session}")
+            value = float(vix.iloc[idx - 1]["close"])
+        self._vix_close_cache[session] = value
+        return value
 
     def get_vix_regime_for_date(self, session_date: Any) -> str:
         vix = self._vix_df()
@@ -136,11 +211,17 @@ class BacktestDataProvider:
         return "EMERGENCY"
 
     def get_trading_sessions(self, start_date: Any, end_date: Any) -> list[date]:
-        minute = self._minute_df()
         start_day = _as_date(start_date)
         end_day = _as_date(end_date)
-        session_dates = sorted(set(minute["timestamp_et"].dt.date))
-        return [session for session in session_dates if start_day <= session <= end_day]
+        all_sessions = self._trading_sessions_all
+        if all_sessions is None:
+            minute = self._minute_df()
+            all_sessions = sorted(set(minute["timestamp_et"].dt.date))
+            self._trading_sessions_all = all_sessions
+        import bisect
+        lo = bisect.bisect_left(all_sessions, start_day)
+        hi = bisect.bisect_right(all_sessions, end_day)
+        return all_sessions[lo:hi]
 
     @property
     def shortened_sessions(self) -> set[date]:

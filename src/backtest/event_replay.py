@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+from collections import namedtuple
 from datetime import time
 from typing import Any
 
+import numpy as np
 import pandas as pd
+
+
+# Lightweight bar surrogate. Defined once at module scope to avoid the per-bar
+# `type("Bar", (), {...})()` allocation that previously dominated CPU time.
+Bar = namedtuple("Bar", ["high", "low", "close", "volume"])
+
+# Entry signals can only fire at :00 and :30 (see strategy spec). Gating the
+# evaluate_entry_signal call on the minute saves ~28 of every 30 calls.
+_ENTRY_MINUTES = frozenset({0, 30})
+
+_EOD_FLAT_TIME = time(15, 55)
 
 
 class EventReplayEngine:
@@ -20,7 +33,7 @@ class EventReplayEngine:
         self.config = config
         self._daily_equity_rows: list[dict[str, Any]] = []
         self._event_log: list[dict[str, Any]] = []
-        self._eod_flat_time = time(15, 55)
+        self._eod_flat_time = _EOD_FLAT_TIME
 
     def run_session(self, session_date, params: dict) -> dict:
         _ = params
@@ -55,23 +68,40 @@ class EventReplayEngine:
         eod_flat_triggered = False
 
         start_equity = float(self.executor.broker.get_equity())
-        for idx, bar in bars.iterrows():
-            ts = pd.Timestamp(bar["timestamp_et"]).to_pydatetime()
+
+        # Pull columns into numpy / object arrays once. The per-bar .iterrows()
+        # path was ~5-10x slower than direct numpy indexing.
+        n = len(bars)
+        ts_arr = bars["timestamp_et"].to_numpy()  # ndarray of pandas Timestamps (tz-aware)
+        high_arr = bars["high"].to_numpy(dtype=float)
+        low_arr = bars["low"].to_numpy(dtype=float)
+        close_arr = bars["close"].to_numpy(dtype=float)
+        if "volume" in bars.columns:
+            volume_arr = bars["volume"].to_numpy(dtype=float)
+        else:
+            volume_arr = np.zeros(n, dtype=float)
+
+        # process_fills and handle_exit/handle_signal still take a Series-like
+        # "bar" object. Keep the original DataFrame rows accessible by integer
+        # index without paying the iterrows hash cost.
+        bars_iloc = bars.iloc
+
+        for i in range(n):
+            ts_obj = ts_arr[i]
+            ts = ts_obj.to_pydatetime() if isinstance(ts_obj, pd.Timestamp) else pd.Timestamp(ts_obj).to_pydatetime()
             self.clock.set_time(ts)
-            bar_obj = type(
-                "Bar",
-                (),
-                {
-                    "high": float(bar["high"]),
-                    "low": float(bar["low"]),
-                    "close": float(bar["close"]),
-                    "volume": float(bar.get("volume", 0.0)),
-                },
-            )()
+
+            bar_obj = Bar(
+                high=high_arr[i],
+                low=low_arr[i],
+                close=close_arr[i],
+                volume=volume_arr[i],
+            )
             vwap = self.signal_engine.vwap_calculator.update(bar_obj)
-            current_price = float(bar["close"])
+            current_price = close_arr[i]
             self.executor.broker.mark_to_market(symbol, current_price, ts)
             existing_position = self.executor.broker.get_position(symbol)
+
             should_exit, exit_reason = self.signal_engine.evaluate_exit_signal(
                 current_price,
                 existing_position,
@@ -79,29 +109,36 @@ class EventReplayEngine:
                 vwap=vwap,
             )
             if should_exit:
-                self.executor.handle_exit(exit_reason, bar)
+                bar_row = bars_iloc[i]
+                self.executor.handle_exit(exit_reason, bar_row)
                 self._event_log.append(
                     {"event": "exit_signal", "timestamp": ts.isoformat(), "reason": exit_reason, "price": current_price}
                 )
 
-            signal = self.signal_engine.evaluate_entry_signal(
-                current_price,
-                ts,
-                boundaries,
-                existing_position,
-                vix_spot=vix,
-            )
-            if signal != "NONE":
-                self.executor.handle_signal(signal, bar, boundaries, vwap, vix)
-                self._event_log.append({"event": "entry_signal", "timestamp": ts.isoformat(), "signal": signal})
+            # Entry signals are only valid at :00 and :30. Gate the call to
+            # avoid 28 wasted evaluate_entry_signal invocations per 30 bars.
+            if ts.minute in _ENTRY_MINUTES:
+                signal = self.signal_engine.evaluate_entry_signal(
+                    current_price,
+                    ts,
+                    boundaries,
+                    existing_position,
+                    vix_spot=vix,
+                )
+                if signal != "NONE":
+                    bar_row = bars_iloc[i]
+                    self.executor.handle_signal(signal, bar_row, boundaries, vwap, vix)
+                    self._event_log.append({"event": "entry_signal", "timestamp": ts.isoformat(), "signal": signal})
 
             if ts.time() >= self._eod_flat_time and not eod_flat_triggered:
-                self.executor.force_flat("eod_flat", bar)
+                bar_row = bars_iloc[i]
+                self.executor.force_flat("eod_flat", bar_row)
                 eod_flat_triggered = True
                 self._event_log.append({"event": "force_flat", "timestamp": ts.isoformat(), "reason": "eod_flat"})
 
-            next_bar = bars.iloc[idx + 1] if idx + 1 < len(bars) else None
-            self.executor.process_fills(bar, next_bar)
+            bar_row = bars_iloc[i]
+            next_bar = bars_iloc[i + 1] if i + 1 < n else None
+            self.executor.process_fills(bar_row, next_bar)
 
         end_equity = float(self.executor.broker.get_equity())
         summary = self.risk_manager.get_session_summary()

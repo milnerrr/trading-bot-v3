@@ -12,6 +12,12 @@ from typing import Any
 
 import pandas as pd
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+
+
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from src.backtest.backtest_data_provider import BacktestDataProvider
 from src.backtest.report_writer import ReportWriter
 from src.backtest.walk_forward import WalkForwardEngine
