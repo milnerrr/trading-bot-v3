@@ -89,7 +89,9 @@ async def run_bot(dry_run: bool = False) -> None:
         "order_manager": order_manager,
     }
     alpaca_client.subscribe_trade_updates(executor.on_trade_update)
-    market_data.subscribe_minute_bars(symbol, lambda bar: asyncio.create_task(handle_bar(bar, runtime)))
+    async def callback(bar: Any) -> None:
+        await handle_bar(bar, runtime)
+    market_data.subscribe_minute_bars(symbol, callback)
 
     stop_event = asyncio.Event()
 
