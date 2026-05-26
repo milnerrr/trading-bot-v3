@@ -64,7 +64,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run fixed-config SPY backtest over one window")
     parser.add_argument("--strategy-config", default="config/strategy_config.json")
     parser.add_argument("--backtest-config", default="config/backtest_config.json")
-    parser.add_argument("--param-overrides", default="{}", help="JSON dotted-path overrides")
+    parser.add_argument(
+        "--param-overrides",
+        default="{}",
+        help="JSON dotted-path overrides, or a JSON list (use with --config-index)",
+    )
+    parser.add_argument(
+        "--config-index",
+        type=int,
+        default=None,
+        help="Index into param-overrides when it is a JSON list (e.g. top5.json)",
+    )
     parser.add_argument("--start", required=True, help="Window start YYYY-MM-DD")
     parser.add_argument("--end", required=True, help="Window end YYYY-MM-DD")
     parser.add_argument("--output-dir", required=True, help="Output directory for artifacts")
@@ -73,7 +83,17 @@ def main() -> int:
     try:
         base_strategy = _load_json(args.strategy_config)
         backtest_config = _load_json(args.backtest_config)
-        overrides = json.loads(args.param_overrides)
+        overrides_raw = json.loads(args.param_overrides)
+        if isinstance(overrides_raw, list):
+            if args.config_index is None:
+                print("param-overrides is a list; pass --config-index", file=sys.stderr)
+                return 1
+            overrides = overrides_raw[int(args.config_index)]
+        elif isinstance(overrides_raw, dict) and "configs" in overrides_raw:
+            idx = 0 if args.config_index is None else int(args.config_index)
+            overrides = overrides_raw["configs"][idx].get("params", overrides_raw["configs"][idx])
+        else:
+            overrides = overrides_raw
     except Exception as exc:
         print(f"Config parse failed: {exc}", file=sys.stderr)
         return 1

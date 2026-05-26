@@ -39,12 +39,18 @@ def _marginal_effects(parsed: pd.DataFrame, metric_col: str) -> dict[str, list[d
     return effects
 
 
-def _rank_combos(parsed: pd.DataFrame, metric_col: str, min_trades: int, top_n: int) -> pd.DataFrame:
+def _rank_combos(
+    parsed: pd.DataFrame,
+    metric_col: str,
+    trade_col: str,
+    min_trades: int,
+    top_n: int,
+) -> pd.DataFrame:
     grouped = (
         parsed.groupby("params_json")
         .agg(
             mean_sharpe=(metric_col, "mean"),
-            mean_trades=("train_trade_count", "mean"),
+            mean_trades=(trade_col, "mean"),
             folds=("fold_id", "nunique"),
         )
         .reset_index()
@@ -104,6 +110,12 @@ def _write_analysis_md(
             lines.append(f"| {item['value']} | {item['mean_sharpe']} | {item['count']} |")
         lines.append("")
 
+    lines.extend(["## Suggested fine-sweep grid", ""])
+    for lever, values in sorted(regions.items()):
+        if values:
+            lines.append(f"- `{lever}`: tighten to {values}")
+    lines.append("")
+
     lines.extend(["## Top parameter combinations (mean train Sharpe)", ""])
     if top_combos.empty:
         lines.append("_No combinations met the trade-count floor._")
@@ -128,6 +140,7 @@ def _write_analysis_md(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyse walk-forward sweep output")
     parser.add_argument("--run-dir", required=True, help="Path to output/backtests/<run_id>/")
+    parser.add_argument("--output", default=None, help="Path for analysis.md (default: <run-dir>/analysis.md)")
     parser.add_argument("--top-n", type=int, default=20)
     parser.add_argument("--min-trades", type=int, default=20)
     parser.add_argument("--export-top-configs", default=None, help="Optional JSON path for top configs")
@@ -140,11 +153,12 @@ def main() -> None:
 
     parsed = _parse_params(surface)
     metric_col = "train_sharpe"
+    trade_col = "train_trade_count"
     effects = _marginal_effects(parsed, metric_col)
-    top_combos = _rank_combos(parsed, metric_col, args.min_trades, args.top_n)
+    top_combos = _rank_combos(parsed, metric_col, trade_col, args.min_trades, args.top_n)
     regions = _identify_regions(parsed, metric_col)
 
-    analysis_path = run_dir / "analysis.md"
+    analysis_path = Path(args.output) if args.output else run_dir / "analysis.md"
     _write_analysis_md(analysis_path, run_dir, oos, effects, top_combos, regions)
     print(f"Wrote {analysis_path}")
 
