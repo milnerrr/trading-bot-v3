@@ -1,5 +1,5 @@
 {
-  "_comment": "Coarse sweep config. Used in Stage 2 of BACKTEST_SWEEP_BRIEF.md. ~1152 combinations across 6 levers. Train/test split: 24/3 months rolling. See brief for analysis steps.",
+  "_comment": "Coarse sweep v2 - cut for speed. 192 combos × 12-month train × 6-month step. Target wall time ~20-40min. Drop gap_adjustment_enabled and max_leverage from coarse; sweep them in fine.",
   "run": {
     "run_name": "spy_coarse_sweep",
     "symbol": "SPY",
@@ -20,18 +20,16 @@
   },
   "walk_forward": {
     "mode": "rolling",
-    "train_months": 24,
+    "train_months": 12,
     "test_months": 3,
-    "step_months": 3,
-    "min_train_trades": 30,
+    "step_months": 6,
+    "min_train_trades": 20,
     "min_test_trades": 5,
     "purge_days_between_train_test": 1
   },
   "parameter_grid": {
     "noise_boundary.lookback_days": [7, 14, 21, 30],
-    "noise_boundary.gap_adjustment_enabled": [true, false],
-    "position_sizing.target_daily_vol_pct": [0.5, 1.0, 2.0, 3.0],
-    "position_sizing.max_leverage": [1.0, 2.0, 4.0],
+    "position_sizing.target_daily_vol_pct": [1.0, 2.0],
     "risk_manager.max_daily_loss_pct": [1.0, 2.0, 4.0],
     "risk_manager.hard_stop_pct": [0.5, 1.0, 1.5, 2.0]
   },
