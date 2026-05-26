@@ -91,6 +91,13 @@ class AlpacaClient:
     def run_data_stream(self) -> None:
         self.data_stream.run()
 
+    def stop_streams(self) -> None:
+        for name, stream in (("trading", self.trading_stream), ("data", self.data_stream)):
+            try:
+                stream.stop()
+            except Exception:
+                continue
+
     def get_historical_bars(
         self,
         symbol: str,

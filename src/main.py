@@ -110,8 +110,10 @@ async def run_bot(dry_run: bool = False) -> None:
     if not dry_run:
         tasks.append(asyncio.create_task(asyncio.to_thread(alpaca_client.run_data_stream)))
         tasks.append(asyncio.create_task(asyncio.to_thread(alpaca_client.run_trading_stream)))
+    runtime["tasks"] = tasks
 
     await stop_event.wait()
+    runtime["alpaca_client"].stop_streams()
     for task in tasks:
         task.cancel()
     await shutdown(runtime)
