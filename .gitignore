@@ -11,6 +11,8 @@ data/trades.db
 data/sentiment_article_cache.sqlite
 data/backtest_news_corpus/
 data/backtest_cache/
+output/
+data/raw/
 
 # IDE
 .vscode/

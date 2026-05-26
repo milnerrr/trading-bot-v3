@@ -1,0 +1,40 @@
+{
+  "_comment": "Four 6-month windows chosen for regime diversity. Used in Stage 4 of BACKTEST_SWEEP_BRIEF.md. Each window is the head-to-head test against SPY buy-and-hold.",
+  "windows": {
+    "W1_2022H2_bear": {
+      "start": "2022-07-01",
+      "end": "2022-12-31",
+      "regime": "bear / rising VIX",
+      "notes": "Fed tightening, recession fears. SPY drawdown peaked ~-25% YTD. Stress test for short signals and VIX gates."
+    },
+    "W2_2023_grind": {
+      "start": "2023-04-01",
+      "end": "2023-09-30",
+      "regime": "slow grind up with mid-window pullback",
+      "notes": "Mostly upward drift with a -10% pullback Aug-Oct 2023. Tests whether intraday momentum captures the chop without being whipsawed."
+    },
+    "W3_2024H1_bull": {
+      "start": "2024-01-01",
+      "end": "2024-06-30",
+      "regime": "bull, low VIX, low realised vol",
+      "notes": "Strongest test for an intraday momentum strategy. Low vol means noise boundary triggers less; need to confirm strategy is not over-trading or that buy-and-hold isn't simply unbeatable here."
+    },
+    "W4_2025H2_recent": {
+      "start": "2025-09-01",
+      "end": "2026-02-28",
+      "regime": "recent / live-validation proxy",
+      "notes": "Most recent 6-month window before today. Closest proxy for what a deployed bot would see. Treat as the most weighted result if available data covers it."
+    }
+  },
+  "acceptance_gate": {
+    "criteria": [
+      "strategy_total_return_pct > buy_and_hold_total_return_pct",
+      "strategy_sharpe > buy_and_hold_sharpe",
+      "strategy_max_drawdown_pct > buy_and_hold_max_drawdown_pct (less negative)",
+      "strategy_total_trades >= 20"
+    ],
+    "windows_required_to_pass": 3,
+    "total_windows": 4,
+    "tiebreaker": "highest mean Sharpe across all 4 windows"
+  }
+}
