@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """Offline backtest runner for the SPY noise-boundary strategy."""
 
+# flake8: noqa: E402
+
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Running as `python scripts/backtest.py` puts `scripts/` on sys.path, not the repo root.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import argparse
 import csv
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
