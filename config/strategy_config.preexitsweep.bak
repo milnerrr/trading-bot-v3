@@ -1,0 +1,52 @@
+{
+  "symbol": "SPY",
+  "data_feed": "sip",
+  "noise_boundary": {
+    "lookback_days": 14,
+    "check_intervals_minutes": [0, 30],
+    "gap_adjustment_enabled": true
+  },
+  "vwap_exit": {
+    "enabled": true,
+    "long_exit_below_vwap": true,
+    "short_exit_above_vwap": true,
+    "vwap_as_trailing_floor_for_longs": true,
+    "vwap_as_trailing_ceiling_for_shorts": true
+  },
+  "signal_engine": {
+    "boundary_exit_confirmation_bars": 2,
+    "min_holding_minutes": 0
+  },
+  "position_sizing": {
+    "mode": "volatility_targeted",
+    "target_daily_vol_pct": 2.0,
+    "realized_vol_lookback_days": 14,
+    "max_leverage": 4.0,
+    "max_position_pct_of_equity": 1.0
+  },
+  "risk_manager": {
+    "max_daily_loss_pct": 2.0,
+    "max_daily_loss_absolute_usd": null,
+    "max_open_positions": 1,
+    "max_position_size_usd": null,
+    "min_vix_regime_entry": null,
+    "max_vix_regime_entry": 80.0,
+    "vix_elevated_threshold": 40.0,
+    "vix_elevated_size_multiplier": 1.5,
+    "emergency_stop_vix": 60.0,
+    "hard_stop_pct": 1.5,
+    "soft_stop_at_noise_boundary": true
+  },
+  "execution": {
+    "order_type": "market",
+    "time_in_force": "day",
+    "flat_before_close_minutes": 5,
+    "market_open_buffer_minutes": 30,
+    "paper_mode": true
+  },
+  "market_hours": {
+    "timezone": "America/New_York",
+    "session_open": "09:30",
+    "session_close": "16:00"
+  }
+}

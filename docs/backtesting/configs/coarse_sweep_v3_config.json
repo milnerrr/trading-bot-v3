@@ -1,0 +1,59 @@
+{
+  "_comment": "Coarse sweep v3 - post hard_stop wiring. 4*3*4*2*2 = 192 combos. Walk-forward 12mo train / 3mo test / 6mo step.",
+  "run": {
+    "run_name": "spy_coarse_sweep_v3",
+    "symbol": "SPY",
+    "timezone": "America/New_York",
+    "start_date": "2020-01-01",
+    "end_date": "2026-05-01",
+    "initial_equity": 25000.0
+  },
+  "data": {
+    "source": "alpaca",
+    "feed": "sip",
+    "adjustment": "split",
+    "minute_bar_path": "data/raw/spy_1min.parquet",
+    "daily_bar_path": "data/raw/spy_daily.parquet",
+    "vix_daily_path": "data/raw/vix_daily.parquet",
+    "force_redownload": false,
+    "include_extended_hours": false
+  },
+  "walk_forward": {
+    "mode": "rolling",
+    "train_months": 12,
+    "test_months": 3,
+    "step_months": 6,
+    "min_train_trades": 20,
+    "min_test_trades": 5,
+    "purge_days_between_train_test": 1
+  },
+  "parameter_grid": {
+    "noise_boundary.lookback_days": [5, 7, 9, 11],
+    "position_sizing.target_daily_vol_pct": [1.5, 2.0, 2.5],
+    "risk_manager.hard_stop_pct": [0.5, 0.75, 1.0, 1.5],
+    "risk_manager.vix_elevated_size_multiplier": [0.5, 1.0],
+    "risk_manager.max_vix_regime_entry": [40, 60]
+  },
+  "execution_model": {
+    "fill_model": "next_bar_open",
+    "slippage_bps_per_side": 1.0,
+    "use_spread_model": true,
+    "spread_bps_default": 0.5,
+    "partial_fills_enabled": false,
+    "reject_if_no_next_bar": true
+  },
+  "risk_simulation": {
+    "intraday_margin_multiplier": 4.0,
+    "max_open_positions": 1,
+    "force_flat_overnight": true,
+    "halt_after_daily_loss": true
+  },
+  "outputs": {
+    "output_root": "output/backtests",
+    "write_trades_csv": true,
+    "write_daily_equity_csv": true,
+    "write_fold_metrics_csv": true,
+    "write_parameter_surface_csv": true,
+    "write_json_summary": true
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "_comment": "Exit gate sweep - 4*5 = 20 combos on the two new signal_engine levers. Run with --strategy-config config/strategy_config.v3winners.json so v3 winning baseline is applied.",
+  "run": {
+    "run_name": "spy_exit_gate_sweep",
+    "symbol": "SPY",
+    "timezone": "America/New_York",
+    "start_date": "2020-01-01",
+    "end_date": "2026-05-01",
+    "initial_equity": 25000.0
+  },
+  "data": {
+    "source": "alpaca",
+    "feed": "sip",
+    "adjustment": "split",
+    "minute_bar_path": "data/raw/spy_1min.parquet",
+    "daily_bar_path": "data/raw/spy_daily.parquet",
+    "vix_daily_path": "data/raw/vix_daily.parquet",
+    "force_redownload": false,
+    "include_extended_hours": false
+  },
+  "walk_forward": {
+    "mode": "rolling",
+    "train_months": 12,
+    "test_months": 3,
+    "step_months": 6,
+    "min_train_trades": 20,
+    "min_test_trades": 5,
+    "purge_days_between_train_test": 1
+  },
+  "parameter_grid": {
+    "signal_engine.boundary_exit_confirmation_bars": [
+      1,
+      2,
+      3,
+      5
+    ],
+    "signal_engine.min_holding_minutes": [
+      0,
+      5,
+      10,
+      15,
+      30
+    ]
+  },
+  "execution_model": {
+    "fill_model": "next_bar_open",
+    "slippage_bps_per_side": 1.0,
+    "use_spread_model": true,
+    "spread_bps_default": 0.5,
+    "partial_fills_enabled": false,
+    "reject_if_no_next_bar": true
+  },
+  "risk_simulation": {
+    "intraday_margin_multiplier": 4.0,
+    "max_open_positions": 1,
+    "force_flat_overnight": true,
+    "halt_after_daily_loss": true
+  },
+  "outputs": {
+    "output_root": "output/backtests",
+    "write_trades_csv": true,
+    "write_daily_equity_csv": true,
+    "write_fold_metrics_csv": true,
+    "write_parameter_surface_csv": true,
+    "write_json_summary": true
+  }
+}
