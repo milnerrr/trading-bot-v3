@@ -170,11 +170,13 @@ async def handle_bar(bar: Any, runtime: dict[str, Any]) -> None:
     boundaries = runtime["state"].boundaries
     if boundaries is None:
         return
-    should_exit, reason = runtime["signal_engine"].evaluate_exit_signal(
+    bar_time = to_et(getattr(bar, "timestamp", None)) if getattr(bar, "timestamp", None) is not None else to_et()
+    should_exit, reason, _ = runtime["signal_engine"].evaluate_exit_signal(
         close,
         position,
         boundaries,
         runtime["vwap_calculator"].get_vwap(),
+        current_time=bar_time,
     )
     if should_exit and position is not None:
         qty = abs(int(float(getattr(position, "qty", 0))))

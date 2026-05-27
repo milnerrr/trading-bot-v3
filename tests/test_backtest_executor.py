@@ -80,12 +80,13 @@ def test_long_signal_creates_order_and_trade_logs_exit_reason():
 
     exit_bar = _bar("2026-01-05 10:30:00", 103.0, 103.0)
     exit_fill_bar = _bar("2026-01-05 10:31:00", 104.0, 104.0)
-    executor.handle_exit("vwap_exit", exit_bar)
+    executor.handle_exit("boundary_exit", exit_bar, crossed_session_vwap=True)
     executor.process_fills(exit_bar, exit_fill_bar)
 
     trades = executor.get_trade_log()
     assert len(trades) == 1
-    assert trades[0]["exit_reason"] == "vwap_exit"
+    assert trades[0]["exit_reason"] == "boundary_exit"
+    assert trades[0]["crossed_session_vwap"] is True
     assert trades[0]["window_type"] == "test"
     assert trades[0]["fold_id"] == 1
 
@@ -125,7 +126,7 @@ def test_backtest_executor_registers_and_clears_entry_state():
 
     exit_bar = _bar("2026-01-05 10:30:00", 103.0, 103.0)
     exit_fill_bar = _bar("2026-01-05 10:31:00", 104.0, 104.0)
-    executor.handle_exit("vwap_exit", exit_bar)
+    executor.handle_exit("boundary_exit", exit_bar)
     executor.process_fills(exit_bar, exit_fill_bar)
     assert risk_manager.current_position_entry_price is None
 

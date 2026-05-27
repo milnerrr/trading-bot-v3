@@ -1,6 +1,6 @@
 """Tests for SignalEngine. All dependencies are mocked."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -50,6 +50,15 @@ def engine(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
     )
 
 
+def _position(side: str = "long", entry_time: datetime | None = None):
+    pos = MagicMock()
+    pos.side = side
+    pos.entry_time = entry_time
+    pos.consecutive_boundary_breach_bars = 0
+    pos.symbol = "SPY"
+    return pos
+
+
 def test_no_signal_before_market_open_buffer(engine):
     signal = engine.evaluate_entry_signal(
         615.0,
@@ -82,29 +91,156 @@ def test_no_signal_if_already_long(engine):
     assert signal == "NONE"
 
 
-def test_vwap_exit_triggers_long_close_below_vwap(engine):
-    pos = MagicMock()
-    pos.side = "long"
-    pos.avg_entry_price = 600.0
-    should_exit, _ = engine.evaluate_exit_signal(
+def test_boundary_exit_requires_confirmation_bars(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    config = {"signal_engine": {"boundary_exit_confirmation_bars": 2, "min_holding_minutes": 0}}
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config=config,
+    )
+    pos = _position("long", ny_time(10, 30))
+    first_should_exit, _, _ = local_engine.evaluate_exit_signal(
         597.0,
         pos,
         {"upper": 610.0, "lower": 598.0, "avg_daily_return": 0.01},
         vwap=598.5,
+        current_time=ny_time(10, 31),
     )
-    assert should_exit is True
+    second_should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
+        597.1,
+        pos,
+        {"upper": 610.0, "lower": 598.0, "avg_daily_return": 0.01},
+        vwap=598.4,
+        current_time=ny_time(10, 32),
+    )
+    assert first_should_exit is False
+    assert second_should_exit is True
+    assert reason == "boundary_exit"
+    assert crossed_vwap is True
 
 
-def test_no_exit_when_price_above_vwap_in_long(engine):
-    pos = MagicMock()
-    pos.side = "long"
-    should_exit, _ = engine.evaluate_exit_signal(
+def test_min_holding_blocks_early_boundary_exit(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    config = {"signal_engine": {"boundary_exit_confirmation_bars": 1, "min_holding_minutes": 5}}
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config=config,
+    )
+    entry_time = ny_time(10, 30)
+    pos = _position("long", entry_time)
+
+    early_should_exit, _, _ = local_engine.evaluate_exit_signal(
+        597.0,
+        pos,
+        {"upper": 610.0, "lower": 598.0, "avg_daily_return": 0.01},
+        vwap=598.5,
+        current_time=entry_time + timedelta(minutes=4),
+    )
+    late_should_exit, reason, _ = local_engine.evaluate_exit_signal(
+        597.0,
+        pos,
+        {"upper": 610.0, "lower": 598.0, "avg_daily_return": 0.01},
+        vwap=598.5,
+        current_time=entry_time + timedelta(minutes=6),
+    )
+
+    assert early_should_exit is False
+    assert late_should_exit is True
+    assert reason == "boundary_exit"
+
+
+def test_hard_stop_bypasses_confirmation_and_min_hold(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    config = {"signal_engine": {"boundary_exit_confirmation_bars": 3, "min_holding_minutes": 10}}
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config=config,
+    )
+    pos = _position("short", ny_time(10, 30))
+    should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
         605.0,
         pos,
         {"upper": 610.0, "lower": 590.0, "avg_daily_return": 0.01},
         vwap=600.0,
+        current_time=ny_time(10, 31),
+        hard_stop_triggered=True,
+    )
+    assert should_exit is True
+    assert reason == "hard_stop"
+    assert crossed_vwap is False
+
+
+def test_confirmation_counter_resets_on_non_breach_bar(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    config = {"signal_engine": {"boundary_exit_confirmation_bars": 2, "min_holding_minutes": 0}}
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config=config,
+    )
+    pos = _position("short", ny_time(11, 0))
+    local_engine.evaluate_exit_signal(
+        611.0,
+        pos,
+        {"upper": 610.0, "lower": 590.0, "avg_daily_return": 0.01},
+        vwap=609.5,
+        current_time=ny_time(11, 1),
+    )
+    local_engine.evaluate_exit_signal(
+        609.0,
+        pos,
+        {"upper": 610.0, "lower": 590.0, "avg_daily_return": 0.01},
+        vwap=609.5,
+        current_time=ny_time(11, 2),
+    )
+    should_exit, _, _ = local_engine.evaluate_exit_signal(
+        611.2,
+        pos,
+        {"upper": 610.0, "lower": 590.0, "avg_daily_return": 0.01},
+        vwap=609.5,
+        current_time=ny_time(11, 3),
     )
     assert should_exit is False
+
+
+def test_legacy_behaviour_with_confirmation_1_and_min_hold_0(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    config = {"signal_engine": {"boundary_exit_confirmation_bars": 1, "min_holding_minutes": 0}}
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config=config,
+    )
+    pos = _position("long", ny_time(12, 0))
+    boundaries = {"upper": 610.0, "lower": 598.0, "avg_daily_return": 0.01}
+    prices = [600.0, 598.2, 597.9, 599.0, 597.5]
+    vwaps = [599.5, 598.1, 598.4, 598.8, 598.3]
+    times = [ny_time(12, 1), ny_time(12, 2), ny_time(12, 3), ny_time(12, 4), ny_time(12, 5)]
+
+    observed = []
+    expected = []
+    for price, vwap, ts in zip(prices, vwaps, times):
+        should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
+            price,
+            pos,
+            boundaries,
+            vwap=vwap,
+            current_time=ts,
+        )
+        observed.append((should_exit, reason, crossed_vwap))
+        expected_breach = price < max(boundaries["lower"], vwap)
+        expected_crossed = price < vwap
+        expected.append((expected_breach, "boundary_exit" if expected_breach else "", expected_crossed if expected_breach else False))
+
+    assert observed == expected
 
 
 def test_halted_bot_suppresses_entry_signals(engine, mock_risk_manager):

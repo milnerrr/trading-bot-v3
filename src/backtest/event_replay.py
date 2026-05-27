@@ -118,16 +118,23 @@ class EventReplayEngine:
                     self.executor.process_fills(bar_row, next_bar)
                     continue
 
-            should_exit, exit_reason = self.signal_engine.evaluate_exit_signal(
+            should_exit, exit_reason, crossed_session_vwap = self.signal_engine.evaluate_exit_signal(
                 current_price,
                 existing_position,
                 boundaries,
                 vwap=vwap,
+                current_time=ts,
             )
             if should_exit:
-                self.executor.handle_exit(exit_reason, bar_row)
+                self.executor.handle_exit(exit_reason, bar_row, crossed_session_vwap=crossed_session_vwap)
                 self._event_log.append(
-                    {"event": "exit_signal", "timestamp": ts.isoformat(), "reason": exit_reason, "price": current_price}
+                    {
+                        "event": "exit_signal",
+                        "timestamp": ts.isoformat(),
+                        "reason": exit_reason,
+                        "price": current_price,
+                        "crossed_session_vwap": crossed_session_vwap,
+                    }
                 )
 
             # Entry signals are only valid at :00 and :30. Gate the call to

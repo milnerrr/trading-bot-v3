@@ -30,7 +30,7 @@ class BacktestExecutor:
         self._trade_log: list[dict[str, Any]] = []
         self._order_log: list[dict[str, Any]] = []
         self._pending_entries: dict[str, dict[str, Any]] = {}
-        self._pending_exits: dict[str, str] = {}
+        self._pending_exits: dict[str, dict[str, Any]] = {}
         self._active_trade: _ActiveTrade | None = None
         self._context: dict[str, Any] = {"run_id": None, "fold_id": None, "window_type": None, "params_hash": None}
 
@@ -94,7 +94,7 @@ class BacktestExecutor:
             }
         )
 
-    def handle_exit(self, exit_reason: str, bar) -> None:
+    def handle_exit(self, exit_reason: str, bar, crossed_session_vwap: bool = False) -> None:
         position = self.broker.get_position(self.config["symbol"])
         if position is None:
             return
@@ -102,7 +102,10 @@ class BacktestExecutor:
         if order is None:
             return
         order.exit_reason = exit_reason
-        self._pending_exits[order.order_id] = exit_reason
+        self._pending_exits[order.order_id] = {
+            "exit_reason": exit_reason,
+            "crossed_session_vwap": bool(crossed_session_vwap),
+        }
         self._order_log.append(
             {
                 "order_id": order.order_id,
@@ -112,6 +115,7 @@ class BacktestExecutor:
                 "status": order.status,
                 "signal": "EXIT",
                 "exit_reason": exit_reason,
+                "crossed_session_vwap": bool(crossed_session_vwap),
                 "timestamp": bar["timestamp_et"].isoformat(),
             }
         )
@@ -140,8 +144,14 @@ class BacktestExecutor:
             elif self._active_trade is not None and (
                 fill.order_id in self._pending_exits or getattr(fill, "exit_reason", None) is not None
             ):
-                reason = self._pending_exits.pop(fill.order_id, None) or getattr(fill, "exit_reason", None) or "forced_exit"
-                self._record_exit_fill(fill, reason)
+                pending_exit = self._pending_exits.pop(fill.order_id, None)
+                reason = (
+                    pending_exit.get("exit_reason")
+                    if pending_exit is not None
+                    else getattr(fill, "exit_reason", None) or "forced_exit"
+                )
+                crossed_session_vwap = bool(pending_exit.get("crossed_session_vwap")) if pending_exit is not None else False
+                self._record_exit_fill(fill, reason, crossed_session_vwap)
 
             for order_entry in reversed(self._order_log):
                 if order_entry.get("order_id") == fill.order_id:
@@ -222,7 +232,7 @@ class BacktestExecutor:
         )
         self._record_exit_fill(fill, "hard_stop")
 
-    def _record_exit_fill(self, fill, reason: str) -> None:
+    def _record_exit_fill(self, fill, reason: str, crossed_session_vwap: bool = False) -> None:
         if self._active_trade is None:
             return
         side_mult = 1.0 if self._active_trade.side == "LONG" else -1.0
@@ -246,6 +256,7 @@ class BacktestExecutor:
                 "pnl_usd": pnl,
                 "pnl_pct": ((float(fill.fill_price) / self._active_trade.entry_price) - 1.0) * 100.0 * side_mult,
                 "exit_reason": reason,
+                "crossed_session_vwap": bool(crossed_session_vwap),
                 "holding_minutes": hold_minutes,
                 "params_hash": self._active_trade.params_hash,
             }

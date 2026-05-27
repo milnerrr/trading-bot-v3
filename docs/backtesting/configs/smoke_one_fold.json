@@ -6,7 +6,7 @@
     "timezone": "America/New_York",
     "start_date": "2024-01-01",
     "end_date": "2025-04-30",
-    "initial_equity": 25000.0
+    "initial_equity": 2000.0
   },
   "data": {
     "source": "alpaca",
