@@ -13,6 +13,8 @@ class BacktestPosition:
     qty: int
     avg_entry_price: float
     last_price: float
+    entry_time: datetime | None = None
+    consecutive_boundary_breach_bars: int = 0
 
     @property
     def side(self) -> str:
@@ -115,6 +117,7 @@ class BacktestBroker:
                 qty=signed_qty,
                 avg_entry_price=price,
                 last_price=price,
+                entry_time=fill_event.filled_at,
             )
             self._refresh_account_state()
             return
@@ -156,6 +159,8 @@ class BacktestBroker:
             position.avg_entry_price = fill_price
         elif old_qty * new_qty < 0:
             position.avg_entry_price = fill_price
+            position.entry_time = fill_event.filled_at
+            position.consecutive_boundary_breach_bars = 0
 
         position.qty = new_qty
         position.last_price = fill_price

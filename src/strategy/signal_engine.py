@@ -44,6 +44,7 @@ class SignalEngine:
         self.config = config or {}
         self.notifier = notifier
         self._last_regime: str | None = None
+        self._position_breach_counters: dict[str, int] = {}
 
     def evaluate_entry_signal(
         self,
@@ -99,30 +100,105 @@ class SignalEngine:
         existing_position: Any | None,
         boundaries: dict[str, float],
         vwap: float | None = None,
-    ) -> tuple[bool, str]:
+        current_time: Any | None = None,
+        hard_stop_triggered: bool = False,
+    ) -> tuple[bool, str, bool]:
         """Return whether an open position should close and why."""
         position_side = self._position_side(existing_position)
         if position_side is None:
-            return False, ""
+            return False, "", False
+
+        if hard_stop_triggered:
+            self._set_breach_counter(existing_position, 0)
+            return True, "hard_stop", False
 
         session_vwap = vwap if vwap is not None else self.vwap_calculator.get_vwap()
+        confirmation_bars = self._boundary_exit_confirmation_bars()
+        min_holding_minutes = self._min_holding_minutes()
+
+        boundary_breached = False
+        crossed_session_vwap = False
         if position_side == "long":
             floor_values = [float(boundaries["lower"])]
             if session_vwap is not None:
                 floor_values.append(float(session_vwap))
-            if current_price < max(floor_values):
-                reason = "vwap_exit" if session_vwap is not None and current_price < session_vwap else "boundary_stop"
-                return True, reason
+            threshold = max(floor_values)
+            boundary_breached = current_price < threshold
+            crossed_session_vwap = session_vwap is not None and current_price < float(session_vwap)
 
-        if position_side == "short":
+        elif position_side == "short":
             ceiling_values = [float(boundaries["upper"])]
             if session_vwap is not None:
                 ceiling_values.append(float(session_vwap))
-            if current_price > min(ceiling_values):
-                reason = "vwap_exit" if session_vwap is not None and current_price > session_vwap else "boundary_stop"
-                return True, reason
+            threshold = min(ceiling_values)
+            boundary_breached = current_price > threshold
+            crossed_session_vwap = session_vwap is not None and current_price > float(session_vwap)
 
-        return False, ""
+        breach_count = self._next_breach_counter(existing_position, boundary_breached)
+        if not boundary_breached:
+            return False, "", False
+
+        if breach_count < confirmation_bars:
+            return False, "", False
+
+        if not self._min_holding_satisfied(existing_position, current_time, min_holding_minutes):
+            return False, "", False
+
+        return True, "boundary_exit", crossed_session_vwap
+
+    def _boundary_exit_confirmation_bars(self) -> int:
+        engine_cfg = self.config.get("signal_engine", {})
+        value = int(engine_cfg.get("boundary_exit_confirmation_bars", 1))
+        return max(value, 1)
+
+    def _min_holding_minutes(self) -> int:
+        engine_cfg = self.config.get("signal_engine", {})
+        value = int(engine_cfg.get("min_holding_minutes", 0))
+        return max(value, 0)
+
+    def _min_holding_satisfied(self, existing_position: Any | None, current_time: Any | None, min_minutes: int) -> bool:
+        if min_minutes <= 0:
+            return True
+        if existing_position is None or current_time is None:
+            return True
+        entry_time = getattr(existing_position, "entry_time", None)
+        if entry_time is None:
+            return True
+        hold_minutes = (current_time - entry_time).total_seconds() / 60.0
+        return hold_minutes >= min_minutes
+
+    def _position_key(self, existing_position: Any | None) -> str:
+        symbol = getattr(existing_position, "symbol", None)
+        side = self._position_side(existing_position) or "unknown"
+        if symbol:
+            return f"{symbol}:{side}"
+        return f"position:{id(existing_position)}:{side}"
+
+    def _get_breach_counter(self, existing_position: Any | None) -> int:
+        if existing_position is None:
+            return 0
+        value = getattr(existing_position, "consecutive_boundary_breach_bars", None)
+        if value is not None:
+            return int(value)
+        return int(self._position_breach_counters.get(self._position_key(existing_position), 0))
+
+    def _set_breach_counter(self, existing_position: Any | None, value: int) -> None:
+        if existing_position is None:
+            return
+        key = self._position_key(existing_position)
+        self._position_breach_counters[key] = int(value)
+        try:
+            setattr(existing_position, "consecutive_boundary_breach_bars", int(value))
+        except (AttributeError, TypeError):
+            LOGGER.debug("Unable to set breach counter directly on position object")
+
+    def _next_breach_counter(self, existing_position: Any | None, boundary_breached: bool) -> int:
+        if existing_position is None:
+            return 0
+        current = self._get_breach_counter(existing_position)
+        updated = current + 1 if boundary_breached else 0
+        self._set_breach_counter(existing_position, updated)
+        return updated
 
     def _notify_regime_change(self, vix_spot: float | None) -> None:
         regime = vix_regime(vix_spot)

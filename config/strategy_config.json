@@ -13,6 +13,10 @@
     "vwap_as_trailing_floor_for_longs": true,
     "vwap_as_trailing_ceiling_for_shorts": true
   },
+  "signal_engine": {
+    "boundary_exit_confirmation_bars": 2,
+    "min_holding_minutes": 0
+  },
   "position_sizing": {
     "mode": "volatility_targeted",
     "target_daily_vol_pct": 2.0,
