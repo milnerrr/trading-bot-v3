@@ -28,3 +28,17 @@ def test_float_tolerance_respected():
     actual = [{"event": "vwap", "value": 100.000001}]
     report = checker.compare_event_logs(expected, actual)
     assert report["status"] == "PASS"
+
+
+def test_parity_live_vs_backtest_hard_stop():
+    checker = ParityChecker(tolerance=1e-6)
+    expected = [
+        {"event": "entry", "symbol": "SPY", "price": 100.0, "side": "long"},
+        {"event": "exit", "symbol": "SPY", "price": 99.0, "reason": "hard_stop", "pnl_usd": -1.0},
+    ]
+    actual = [
+        {"event": "entry", "symbol": "SPY", "price": 100.0, "side": "long"},
+        {"event": "exit", "symbol": "SPY", "price": 99.0, "reason": "hard_stop", "pnl_usd": -1.0},
+    ]
+    report = checker.compare_event_logs(expected, actual)
+    assert report["status"] == "PASS"

@@ -131,37 +131,17 @@ class BacktestExecutor:
                     window_type=self._context["window_type"],
                     params_hash=self._context["params_hash"],
                 )
-            elif fill.order_id in self._pending_exits and self._active_trade is not None:
-                reason = self._pending_exits.pop(fill.order_id)
-                side_mult = 1.0 if self._active_trade.side == "LONG" else -1.0
-                pnl = (float(fill.fill_price) - self._active_trade.entry_price) * self._active_trade.qty * side_mult
-                hold_minutes = (fill.filled_at - self._active_trade.entry_time).total_seconds() / 60.0
-                self.risk_manager.update_pnl(pnl)
-                self._trade_log.append(
-                    {
-                        "run_id": self._context["run_id"],
-                        "fold_id": self._active_trade.fold_id,
-                        "window_type": self._active_trade.window_type,
-                        "symbol": fill.symbol,
-                        "side": self._active_trade.side,
-                        "entry_time": self._active_trade.entry_time.isoformat(),
-                        "exit_time": fill.filled_at.isoformat(),
-                        "entry_price": self._active_trade.entry_price,
-                        "exit_price": float(fill.fill_price),
-                        "qty": self._active_trade.qty,
-                        "notional": self._active_trade.qty * self._active_trade.entry_price,
-                        "pnl_usd": pnl,
-                        "pnl_pct": (
-                            (float(fill.fill_price) / self._active_trade.entry_price) - 1.0
-                        )
-                        * 100.0
-                        * side_mult,
-                        "exit_reason": reason,
-                        "holding_minutes": hold_minutes,
-                        "params_hash": self._active_trade.params_hash,
-                    }
+                self.risk_manager.register_entry(
+                    fill.symbol,
+                    "long" if signal == "LONG" else "short",
+                    float(fill.fill_price),
+                    int(fill.qty),
                 )
-                self._active_trade = None
+            elif self._active_trade is not None and (
+                fill.order_id in self._pending_exits or getattr(fill, "exit_reason", None) is not None
+            ):
+                reason = self._pending_exits.pop(fill.order_id, None) or getattr(fill, "exit_reason", None) or "forced_exit"
+                self._record_exit_fill(fill, reason)
 
             for order_entry in reversed(self._order_log):
                 if order_entry.get("order_id") == fill.order_id:
@@ -169,6 +149,20 @@ class BacktestExecutor:
                     order_entry["filled_at"] = fill.filled_at.isoformat()
                     order_entry["fill_price"] = float(fill.fill_price)
                     break
+
+    def pre_bar_risk_checks(self, bar, worst_case_price: float) -> bool:
+        if self.risk_manager.current_position_entry_price is None:
+            return False
+        current_close = float(bar["close"])
+        self.risk_manager.update_unrealized(current_close)
+        hard_stopped, _ = self.risk_manager.check_hard_stop(worst_case_price, auto_close=False)
+        if hard_stopped:
+            self._execute_hard_stop_exit(bar)
+            return True
+        daily_loss_tripped, _ = self.risk_manager.check_daily_loss_intraday()
+        if daily_loss_tripped:
+            return True
+        return False
 
     def force_flat(self, reason: str, bar, next_bar=None) -> None:
         _ = next_bar
@@ -179,3 +173,81 @@ class BacktestExecutor:
 
     def get_order_log(self) -> list[dict]:
         return list(self._order_log)
+
+    def _execute_hard_stop_exit(self, bar) -> None:
+        if self._active_trade is None:
+            return
+        risk_cfg = self.config.get("risk_manager", {})
+        hard_stop_pct = float(risk_cfg.get("hard_stop_pct", 0.0) or 0.0)
+        if hard_stop_pct <= 0:
+            return
+        entry_price = float(self._active_trade.entry_price)
+        is_long = self._active_trade.side == "LONG"
+        trigger = entry_price * (1.0 - (hard_stop_pct / 100.0)) if is_long else entry_price * (1.0 + (hard_stop_pct / 100.0))
+        bar_open = float(bar["open"])
+        if is_long and bar_open <= trigger:
+            trigger_base = min(bar_open, trigger)
+        elif (not is_long) and bar_open >= trigger:
+            trigger_base = max(bar_open, trigger)
+        else:
+            trigger_base = trigger
+        slippage_bps = float(self.order_manager.execution_cfg.get("slippage_bps_per_side", 0.0))
+        if is_long:
+            fill_price = trigger_base * (1.0 - (slippage_bps / 10_000.0))
+            side = "sell"
+        else:
+            fill_price = trigger_base * (1.0 + (slippage_bps / 10_000.0))
+            side = "buy"
+        fill = self.order_manager.submit_forced_exit(
+            symbol=self._active_trade.symbol,
+            qty=self._active_trade.qty,
+            side=side,
+            fill_price=fill_price,
+            filled_at=bar["timestamp_et"].to_pydatetime(),
+            exit_reason="hard_stop",
+        )
+        self._order_log.append(
+            {
+                "order_id": fill.order_id,
+                "symbol": fill.symbol,
+                "side": fill.side,
+                "qty": fill.qty,
+                "status": "filled",
+                "signal": "EXIT",
+                "exit_reason": "hard_stop",
+                "timestamp": bar["timestamp_et"].isoformat(),
+                "filled_at": fill.filled_at.isoformat(),
+                "fill_price": float(fill.fill_price),
+            }
+        )
+        self._record_exit_fill(fill, "hard_stop")
+
+    def _record_exit_fill(self, fill, reason: str) -> None:
+        if self._active_trade is None:
+            return
+        side_mult = 1.0 if self._active_trade.side == "LONG" else -1.0
+        pnl = (float(fill.fill_price) - self._active_trade.entry_price) * self._active_trade.qty * side_mult
+        hold_minutes = (fill.filled_at - self._active_trade.entry_time).total_seconds() / 60.0
+        self.risk_manager.update_pnl(pnl)
+        self.risk_manager.clear_entry(fill.symbol)
+        self._trade_log.append(
+            {
+                "run_id": self._context["run_id"],
+                "fold_id": self._active_trade.fold_id,
+                "window_type": self._active_trade.window_type,
+                "symbol": fill.symbol,
+                "side": self._active_trade.side,
+                "entry_time": self._active_trade.entry_time.isoformat(),
+                "exit_time": fill.filled_at.isoformat(),
+                "entry_price": self._active_trade.entry_price,
+                "exit_price": float(fill.fill_price),
+                "qty": self._active_trade.qty,
+                "notional": self._active_trade.qty * self._active_trade.entry_price,
+                "pnl_usd": pnl,
+                "pnl_pct": ((float(fill.fill_price) / self._active_trade.entry_price) - 1.0) * 100.0 * side_mult,
+                "exit_reason": reason,
+                "holding_minutes": hold_minutes,
+                "params_hash": self._active_trade.params_hash,
+            }
+        )
+        self._active_trade = None

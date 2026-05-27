@@ -49,11 +49,13 @@ class BacktestOrderManager:
                 order.status = "cancelled"
         return list(self._orders.values())
 
-    def close_all_positions(self):
+    def close_all_positions(self, reason: str | None = None):
         orders = []
         for position in self.broker.get_positions():
             side = "sell" if position.qty > 0 else "buy"
-            orders.append(self.submit_market_order(position.symbol, abs(position.qty), side))
+            order = self.submit_market_order(position.symbol, abs(position.qty), side)
+            order.exit_reason = reason
+            orders.append(order)
         return orders
 
     def close_position(self, symbol):
@@ -62,6 +64,32 @@ class BacktestOrderManager:
             return None
         side = "sell" if position.qty > 0 else "buy"
         return self.submit_market_order(symbol, abs(position.qty), side)
+
+    def submit_forced_exit(
+        self,
+        symbol: str,
+        qty: int,
+        side: str,
+        fill_price: float,
+        filled_at: datetime,
+        exit_reason: str,
+    ) -> FillEvent:
+        order = self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="market")
+        order.status = "filled"
+        order.fill_price = float(fill_price)
+        order.filled_at = filled_at
+        order.exit_reason = exit_reason
+        fill = FillEvent(
+            order_id=order.order_id,
+            symbol=symbol,
+            qty=order.qty,
+            side=order.side,
+            fill_price=float(fill_price),
+            filled_at=filled_at,
+            exit_reason=exit_reason,
+        )
+        self.broker.apply_fill(fill)
+        return fill
 
     def get_open_orders(self):
         return [order for order in self._orders.values() if order.status in {"new", "accepted"}]

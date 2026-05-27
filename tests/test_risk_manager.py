@@ -122,3 +122,72 @@ def test_session_summary_keys(rm):
     summary = rm.get_session_summary()
     for key in ["session_pnl", "trade_count", "is_halted", "session_start_equity"]:
         assert key in summary
+
+
+def test_register_entry_records_position_state(rm):
+    rm.register_entry("SPY", "buy", 500.0, 3)
+    assert rm.current_position_symbol == "SPY"
+    assert rm.current_position_side == "long"
+    assert rm.current_position_entry_price == 500.0
+    assert rm.current_position_qty == 3
+    assert rm.current_unrealized_pnl_usd == 0.0
+
+
+def test_clear_entry_resets_position_state(rm):
+    rm.register_entry("SPY", "short", 500.0, 2)
+    rm.clear_entry("SPY")
+    assert rm.current_position_symbol is None
+    assert rm.current_position_side is None
+    assert rm.current_position_entry_price is None
+    assert rm.current_position_qty == 0
+    assert rm.current_unrealized_pnl_usd == 0.0
+
+
+def test_update_unrealized_long_positive_when_price_above_entry(rm):
+    rm.register_entry("SPY", "long", 500.0, 2)
+    rm.update_unrealized(505.0)
+    assert rm.current_unrealized_pnl_usd == 10.0
+
+
+def test_update_unrealized_short_positive_when_price_below_entry(rm):
+    rm.register_entry("SPY", "short", 500.0, 2)
+    rm.update_unrealized(495.0)
+    assert rm.current_unrealized_pnl_usd == 10.0
+
+
+def test_hard_stop_long_triggers_when_price_below_entry_minus_pct(rm, mock_order_manager):
+    rm.config["risk_manager"]["hard_stop_pct"] = 1.0
+    rm.register_entry("SPY", "long", 500.0, 1)
+    breached, reason = rm.check_hard_stop(494.99)
+    assert breached is True
+    assert reason == "hard_stop"
+    mock_order_manager.close_all_positions.assert_called_once()
+    assert rm.current_position_entry_price is None
+    assert rm.is_halted is False
+
+
+def test_hard_stop_not_triggered_within_band(rm, mock_order_manager):
+    rm.config["risk_manager"]["hard_stop_pct"] = 1.0
+    rm.register_entry("SPY", "long", 500.0, 1)
+    breached, reason = rm.check_hard_stop(495.5)
+    assert breached is False
+    assert reason == ""
+    mock_order_manager.close_all_positions.assert_not_called()
+
+
+def test_hard_stop_disabled_when_pct_is_none(rm, mock_order_manager):
+    rm.config["risk_manager"]["hard_stop_pct"] = None
+    rm.register_entry("SPY", "long", 500.0, 1)
+    breached, reason = rm.check_hard_stop(490.0)
+    assert breached is False
+    assert reason == ""
+    mock_order_manager.close_all_positions.assert_not_called()
+
+
+def test_unrealized_pnl_included_in_daily_loss_check(rm):
+    rm.register_entry("SPY", "long", 500.0, 2)
+    rm.update_unrealized(250.0)
+    breached, reason = rm.check_daily_loss_intraday()
+    assert breached is True
+    assert reason == "daily_loss_intraday"
+    assert rm.is_halted is True

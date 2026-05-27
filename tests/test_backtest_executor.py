@@ -7,6 +7,7 @@ import pytz
 
 from src.backtest.backtest_broker import BacktestBroker
 from src.backtest.backtest_executor import BacktestExecutor
+from src.backtest.event_replay import Bar, worst_case_price_for_side
 from src.backtest.backtest_order_manager import BacktestOrderManager
 from src.risk.risk_manager import RiskManager
 
@@ -14,8 +15,18 @@ from src.risk.risk_manager import RiskManager
 NY_TZ = pytz.timezone("America/New_York")
 
 
-def _bar(ts: str, open_px: float, close_px: float) -> pd.Series:
-    return pd.Series({"timestamp_et": pd.Timestamp(ts, tz=NY_TZ), "open": open_px, "close": close_px})
+def _bar(ts: str, open_px: float, close_px: float, high_px: float | None = None, low_px: float | None = None) -> pd.Series:
+    high_value = max(open_px, close_px) if high_px is None else high_px
+    low_value = min(open_px, close_px) if low_px is None else low_px
+    return pd.Series(
+        {
+            "timestamp_et": pd.Timestamp(ts, tz=NY_TZ),
+            "open": open_px,
+            "high": high_value,
+            "low": low_value,
+            "close": close_px,
+        }
+    )
 
 
 def _strategy_config():
@@ -33,6 +44,7 @@ def _strategy_config():
             "vix_elevated_threshold": 40.0,
             "vix_elevated_size_multiplier": 1.5,
             "emergency_stop_vix": 60.0,
+            "hard_stop_pct": 1.0,
         },
     }
 
@@ -93,3 +105,54 @@ def test_risk_rejection_prevents_order_creation():
     orders = executor.get_order_log()
     assert len(orders) == 1
     assert orders[0]["status"] == "rejected"
+
+
+def test_backtest_executor_registers_and_clears_entry_state():
+    strategy_cfg = _strategy_config()
+    bt_cfg = _backtest_config()
+    broker = BacktestBroker(10000.0, bt_cfg)
+    order_manager = BacktestOrderManager(broker, bt_cfg)
+    risk_manager = RiskManager(strategy_cfg, broker, order_manager, notifier=None)
+    risk_manager.initialise_session()
+    executor = BacktestExecutor(broker, order_manager, risk_manager, strategy_cfg)
+
+    entry_bar = _bar("2026-01-05 10:00:00", 100.0, 100.0)
+    next_bar = _bar("2026-01-05 10:01:00", 101.0, 101.0)
+    executor.handle_signal("LONG", entry_bar, {"avg_daily_return": 0.01}, vwap=100.0, vix=18.0)
+    executor.process_fills(entry_bar, next_bar)
+    assert risk_manager.current_position_entry_price is not None
+    assert risk_manager.current_position_side == "long"
+
+    exit_bar = _bar("2026-01-05 10:30:00", 103.0, 103.0)
+    exit_fill_bar = _bar("2026-01-05 10:31:00", 104.0, 104.0)
+    executor.handle_exit("vwap_exit", exit_bar)
+    executor.process_fills(exit_bar, exit_fill_bar)
+    assert risk_manager.current_position_entry_price is None
+
+
+def test_backtest_executor_force_flattens_on_hard_stop_breach():
+    strategy_cfg = _strategy_config()
+    bt_cfg = _backtest_config()
+    broker = BacktestBroker(10000.0, bt_cfg)
+    order_manager = BacktestOrderManager(broker, bt_cfg)
+    risk_manager = RiskManager(strategy_cfg, broker, order_manager, notifier=None)
+    risk_manager.initialise_session()
+    executor = BacktestExecutor(broker, order_manager, risk_manager, strategy_cfg)
+
+    entry_bar = _bar("2026-01-05 10:00:00", 100.0, 100.0)
+    next_bar = _bar("2026-01-05 10:01:00", 100.0, 100.0)
+    executor.handle_signal("LONG", entry_bar, {"avg_daily_return": 0.01}, vwap=100.0, vix=18.0)
+    executor.process_fills(entry_bar, next_bar)
+
+    hard_stop_bar = _bar("2026-01-05 10:02:00", 99.0, 99.5, high_px=100.0, low_px=98.5)
+    should_skip_bar = executor.pre_bar_risk_checks(hard_stop_bar, worst_case_price=98.5)
+    assert should_skip_bar is True
+    trades = executor.get_trade_log()
+    assert len(trades) == 1
+    assert trades[0]["exit_reason"] == "hard_stop"
+
+
+def test_worst_case_price_helper_uses_bar_extremes_by_side():
+    bar = Bar(high=510.0, low=490.0, close=500.0, volume=1000.0)
+    assert worst_case_price_for_side(bar, "long") == 490.0
+    assert worst_case_price_for_side(bar, "short") == 510.0

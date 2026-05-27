@@ -29,12 +29,22 @@ class RiskManager:
         self.session_trade_count = 0
         self.session_start_equity = 0.0
         self.is_halted = False
+        self.current_position_symbol: str | None = None
+        self.current_position_side: str | None = None
+        self.current_position_entry_price: float | None = None
+        self.current_position_qty: int = 0
+        self.current_unrealized_pnl_usd: float = 0.0
 
     def initialise_session(self) -> None:
         self.session_pnl_usd = 0.0
         self.session_trade_count = 0
         self.session_start_equity = float(self.alpaca_client.get_equity())
         self.is_halted = False
+        self.current_position_symbol = None
+        self.current_position_side = None
+        self.current_position_entry_price = None
+        self.current_position_qty = 0
+        self.current_unrealized_pnl_usd = 0.0
 
     def check_order(
         self,
@@ -119,6 +129,82 @@ class RiskManager:
         self.session_pnl_usd += float(realised_pnl_usd)
         self.session_trade_count += 1
 
+    def register_entry(self, symbol: str, side: str, entry_price: float, qty: int) -> None:
+        """Record current trade state for intraday hard-stop and unrealised PnL checks."""
+        side_lower = str(side).lower()
+        if side_lower in {"buy", "long"}:
+            canonical_side = "long"
+        elif side_lower in {"sell", "short"}:
+            canonical_side = "short"
+        else:
+            canonical_side = side_lower
+        self.current_position_symbol = symbol
+        self.current_position_side = canonical_side
+        self.current_position_entry_price = float(entry_price)
+        self.current_position_qty = int(abs(qty))
+        self.current_unrealized_pnl_usd = 0.0
+
+    def clear_entry(self, symbol: str | None = None) -> None:
+        if symbol is not None and self.current_position_symbol not in {None, symbol}:
+            return
+        self.current_position_symbol = None
+        self.current_position_side = None
+        self.current_position_entry_price = None
+        self.current_position_qty = 0
+        self.current_unrealized_pnl_usd = 0.0
+
+    def update_unrealized(self, current_price: float) -> None:
+        if self.current_position_entry_price is None or self.current_position_qty <= 0:
+            self.current_unrealized_pnl_usd = 0.0
+            return
+        entry_price = self.current_position_entry_price
+        qty = self.current_position_qty
+        if self.current_position_side == "short":
+            self.current_unrealized_pnl_usd = qty * (entry_price - float(current_price))
+            return
+        self.current_unrealized_pnl_usd = qty * (float(current_price) - entry_price)
+
+    def check_hard_stop(self, current_price: float, *, auto_close: bool = True) -> tuple[bool, str]:
+        risk_cfg = self.config.get("risk_manager", {})
+        hard_stop_pct = risk_cfg.get("hard_stop_pct")
+        if hard_stop_pct is None:
+            return False, ""
+        hard_stop_pct = float(hard_stop_pct)
+        if hard_stop_pct <= 0:
+            return False, ""
+        if self.current_position_entry_price is None or self.current_position_side is None:
+            return False, ""
+        trigger_mult = hard_stop_pct / 100.0
+        entry_price = self.current_position_entry_price
+        if self.current_position_side == "short":
+            breached = float(current_price) >= (entry_price * (1.0 + trigger_mult))
+        else:
+            breached = float(current_price) <= (entry_price * (1.0 - trigger_mult))
+        if not breached:
+            return False, ""
+        if auto_close:
+            self._force_close_position("hard_stop")
+        return True, "hard_stop"
+
+    def check_daily_loss_intraday(self) -> tuple[bool, str]:
+        if self.session_start_equity <= 0:
+            return False, ""
+        risk_cfg = self.config.get("risk_manager", {})
+        if not self._daily_loss_breached(risk_cfg):
+            return False, ""
+        self.emergency_halt("daily_loss_intraday", limit_usd=self._daily_loss_limit_usd(risk_cfg))
+        return True, "daily_loss_intraday"
+
+    def _force_close_position(self, reason: str) -> None:
+        try:
+            try:
+                self.order_manager.close_all_positions(reason=reason)
+            except TypeError:
+                self.order_manager.close_all_positions()
+        except Exception:  # pragma: no cover - defensive broker isolation
+            LOGGER.exception("Failed to close positions during forced close (%s)", reason)
+        self.clear_entry(self.current_position_symbol)
+
     def get_session_summary(self) -> dict[str, Any]:
         return {
             "session_pnl": self.session_pnl_usd,
@@ -140,14 +226,19 @@ class RiskManager:
             self.order_manager.close_all_positions()
         except Exception:  # pragma: no cover - defensive broker isolation
             LOGGER.exception("Failed to close positions during emergency halt")
+        self.clear_entry(self.current_position_symbol)
 
         if self.notifier is None:
             return
-        if reason == "daily_loss":
+        if reason in {"daily_loss", "daily_loss_intraday"}:
             risk_cfg = self.config.get("risk_manager", {})
             limit = limit_usd if limit_usd is not None else self._daily_loss_limit_usd(risk_cfg)
             self._fire_and_forget(
-                self.notifier.daily_loss_halt(self.session_pnl_usd, -abs(limit), self.session_start_equity)
+                self.notifier.daily_loss_halt(
+                    self.session_pnl_usd + self.current_unrealized_pnl_usd,
+                    -abs(limit),
+                    self.session_start_equity,
+                )
             )
         elif reason == "vix_emergency":
             self._fire_and_forget(self.notifier.vix_emergency(vix_spot, threshold))
@@ -155,9 +246,10 @@ class RiskManager:
     def _daily_loss_breached(self, risk_cfg: dict[str, Any]) -> bool:
         pct_limit = self._daily_loss_limit_usd(risk_cfg)
         absolute_limit = risk_cfg.get("max_daily_loss_absolute_usd")
-        if self.session_pnl_usd < -abs(pct_limit):
+        combined_pnl = self.session_pnl_usd + self.current_unrealized_pnl_usd
+        if combined_pnl < -abs(pct_limit):
             return True
-        if absolute_limit is not None and self.session_pnl_usd < -abs(float(absolute_limit)):
+        if absolute_limit is not None and combined_pnl < -abs(float(absolute_limit)):
             return True
         return False
 

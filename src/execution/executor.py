@@ -76,6 +76,8 @@ class Executor:
 
         entry = self.entry_orders.pop(order_id)
         fill_price = float(getattr(order, "filled_avg_price", getattr(order, "limit_price", 0.0)) or 0.0)
+        position_side = "long" if entry["side"] == "buy" else "short"
+        self.risk_manager.register_entry(entry["symbol"], position_side, fill_price, entry["qty"])
         stop_side = "sell" if entry["side"] == "buy" else "buy"
         stop_order = self.order_manager.submit_trailing_stop_order(
             entry["symbol"],
@@ -110,6 +112,7 @@ class Executor:
         pnl_usd = (exit_price - entry_price) * qty * direction
         pnl_pct = ((exit_price - entry_price) / entry_price) * 100.0 * direction if entry_price else 0.0
         self.risk_manager.update_pnl(pnl_usd)
+        self.risk_manager.clear_entry(symbol)
         if self.notifier is not None:
             self._fire_and_forget(
                 self.notifier.position_closed(symbol, side, entry_price, exit_price, qty, pnl_usd, pnl_pct, exit_reason)

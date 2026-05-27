@@ -21,6 +21,12 @@ _ENTRY_MINUTES = frozenset({0, 30})
 _EOD_FLAT_TIME = time(15, 55)
 
 
+def worst_case_price_for_side(bar: Bar, side: str | None) -> float:
+    if str(side or "").lower() == "short":
+        return float(bar.high)
+    return float(bar.low)
+
+
 class EventReplayEngine:
     """Replays one-minute bars and delegates decisions to live strategy modules."""
 
@@ -101,6 +107,16 @@ class EventReplayEngine:
             current_price = close_arr[i]
             self.executor.broker.mark_to_market(symbol, current_price, ts)
             existing_position = self.executor.broker.get_position(symbol)
+            bar_row = bars_iloc[i]
+
+            active_side = self.risk_manager.current_position_side
+            if active_side is not None:
+                worst_case_price = worst_case_price_for_side(bar_obj, active_side)
+                should_skip_bar = self.executor.pre_bar_risk_checks(bar_row, worst_case_price)
+                if should_skip_bar:
+                    next_bar = bars_iloc[i + 1] if i + 1 < n else None
+                    self.executor.process_fills(bar_row, next_bar)
+                    continue
 
             should_exit, exit_reason = self.signal_engine.evaluate_exit_signal(
                 current_price,
@@ -109,7 +125,6 @@ class EventReplayEngine:
                 vwap=vwap,
             )
             if should_exit:
-                bar_row = bars_iloc[i]
                 self.executor.handle_exit(exit_reason, bar_row)
                 self._event_log.append(
                     {"event": "exit_signal", "timestamp": ts.isoformat(), "reason": exit_reason, "price": current_price}
@@ -126,17 +141,14 @@ class EventReplayEngine:
                     vix_spot=vix,
                 )
                 if signal != "NONE":
-                    bar_row = bars_iloc[i]
                     self.executor.handle_signal(signal, bar_row, boundaries, vwap, vix)
                     self._event_log.append({"event": "entry_signal", "timestamp": ts.isoformat(), "signal": signal})
 
             if ts.time() >= self._eod_flat_time and not eod_flat_triggered:
-                bar_row = bars_iloc[i]
                 self.executor.force_flat("eod_flat", bar_row)
                 eod_flat_triggered = True
                 self._event_log.append({"event": "force_flat", "timestamp": ts.isoformat(), "reason": "eod_flat"})
 
-            bar_row = bars_iloc[i]
             next_bar = bars_iloc[i + 1] if i + 1 < n else None
             self.executor.process_fills(bar_row, next_bar)
 

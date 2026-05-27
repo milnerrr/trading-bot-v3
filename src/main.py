@@ -157,6 +157,15 @@ async def handle_bar(bar: Any, runtime: dict[str, Any]) -> None:
     runtime["vwap_calculator"].update(bar)
     close = float(getattr(bar, "close"))
     runtime["state"].latest_price = close
+    risk_manager = runtime["risk_manager"]
+    if risk_manager.current_position_entry_price is not None:
+        risk_manager.update_unrealized(close)
+        hard_stopped, _ = risk_manager.check_hard_stop(close)
+        if hard_stopped:
+            return
+        daily_loss_tripped, _ = risk_manager.check_daily_loss_intraday()
+        if daily_loss_tripped:
+            return
     position = runtime["alpaca_client"].get_position(runtime["symbol"])
     boundaries = runtime["state"].boundaries
     if boundaries is None:

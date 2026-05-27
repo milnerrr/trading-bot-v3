@@ -107,3 +107,30 @@ def test_close_all_positions_creates_closing_orders():
     assert len(orders) == 1
     assert orders[0].side == "sell"
     assert orders[0].qty == 3
+
+
+def test_close_all_positions_handles_empty_position_list():
+    cfg = _config()
+    broker = BacktestBroker(initial_equity=10000.0, config=cfg)
+    manager = BacktestOrderManager(broker, cfg)
+    orders = manager.close_all_positions(reason="daily_loss_intraday")
+    assert orders == []
+
+
+def test_submit_forced_exit_fills_immediately():
+    cfg = _config()
+    broker = BacktestBroker(initial_equity=10000.0, config=cfg)
+    broker.apply_fill(
+        FillEvent("seed", "SPY", 2, "buy", 100.0, datetime(2026, 1, 5, 10, 0, 0))
+    )
+    manager = BacktestOrderManager(broker, cfg)
+    fill = manager.submit_forced_exit(
+        symbol="SPY",
+        qty=2,
+        side="sell",
+        fill_price=99.5,
+        filled_at=datetime(2026, 1, 5, 10, 1, 0),
+        exit_reason="hard_stop",
+    )
+    assert fill.exit_reason == "hard_stop"
+    assert broker.get_position("SPY") is None
