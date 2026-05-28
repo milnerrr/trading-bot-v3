@@ -14,6 +14,20 @@ Note on grounding: `src/risk/risk_manager.py` (179 lines) has been read in full 
 
 ---
 
+## 1.1 Known parity divergence (resolved)
+
+Historical divergence: live submitted broker trailing-stop orders after entry fills, while backtest did not simulate trailing-stop triggers and therefore could only exit via software checks.
+
+Resolution: backtest now models trailing-stop triggers explicitly and applies deterministic per-bar ordering:
+
+1. Hard-stop risk gate
+2. Trailing-stop trigger processing
+3. Signal-engine exits (`vwap_take_profit`, `boundary_exit`)
+
+This keeps first-trigger-wins behavior reproducible in walk-forward runs and smoke folds.
+
+---
+
 ## 2. Design decisions
 
 ### 2.1 Where the hard stop check lives

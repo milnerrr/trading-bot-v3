@@ -7,7 +7,8 @@
       0,
       30
     ],
-    "gap_adjustment_enabled": true
+    "legacy_gap_adjustment": false,
+    "use_absolute_returns": true
   },
   "vwap_exit": {
     "enabled": true,
@@ -19,6 +20,10 @@
   "signal_engine": {
     "boundary_exit_confirmation_bars": 2,
     "min_holding_minutes": 0
+  },
+  "vwap_take_profit": {
+    "enabled": true,
+    "min_profit_pct": 0.0
   },
   "position_sizing": {
     "mode": "volatility_targeted",

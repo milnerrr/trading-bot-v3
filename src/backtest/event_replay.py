@@ -51,20 +51,12 @@ class EventReplayEngine:
         self.risk_manager.initialise_session()
         lookback = int(self.config.get("noise_boundary", {}).get("lookback_days", 14))
         daily_bars = self.data_provider.get_daily_bars_before(session_date, lookback + 1)
-        if len(daily_bars) < 2:
-            equity = float(self.executor.broker.get_equity())
-            self._daily_equity_rows.append(
-                {
-                    "date": pd.Timestamp(session_date).date().isoformat(),
-                    "start_equity": equity,
-                    "end_equity": equity,
-                    "realised_pnl": 0.0,
-                    "unrealised_pnl": self.executor.broker.unrealised_pnl,
-                    "gross_exposure": 0.0,
-                    "net_exposure": 0.0,
-                }
+        required_rows = lookback + 1
+        if len(daily_bars) < required_rows:
+            raise ValueError(
+                f"Session {session_date} requires at least {required_rows} daily bars for noise boundary calculation; "
+                f"found {len(daily_bars)}."
             )
-            return {"session_date": str(session_date), "trade_count": len(self.executor.get_trade_log()), "daily_equity": None}
         today_open = self.data_provider.get_today_open(session_date)
         boundaries = self.signal_engine.noise_calculator.calculate_boundaries(daily_bars, today_open)
         try:
@@ -114,6 +106,11 @@ class EventReplayEngine:
                 worst_case_price = worst_case_price_for_side(bar_obj, active_side)
                 should_skip_bar = self.executor.pre_bar_risk_checks(bar_row, worst_case_price)
                 if should_skip_bar:
+                    next_bar = bars_iloc[i + 1] if i + 1 < n else None
+                    self.executor.process_fills(bar_row, next_bar)
+                    continue
+                trailing_stop_triggered = self.executor.process_trailing_stops(bar_row)
+                if trailing_stop_triggered:
                     next_bar = bars_iloc[i + 1] if i + 1 < n else None
                     self.executor.process_fills(bar_row, next_bar)
                     continue

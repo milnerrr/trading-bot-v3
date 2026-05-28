@@ -57,7 +57,8 @@ async def run_bot(dry_run: bool = False) -> None:
     risk_manager = RiskManager(config, alpaca_client, order_manager, notifier)
     noise_calculator = NoiseBoundaryCalculator(
         lookback_days=config["noise_boundary"]["lookback_days"],
-        gap_adjustment_enabled=config["noise_boundary"].get("gap_adjustment_enabled", True),
+        legacy_gap_adjustment=config["noise_boundary"].get("legacy_gap_adjustment", False),
+        use_absolute_returns=config["noise_boundary"].get("use_absolute_returns", True),
     )
     vwap_calculator = VWAPCalculator()
     executor = Executor(alpaca_client, order_manager, risk_manager, config, notifier)

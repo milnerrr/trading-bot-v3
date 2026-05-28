@@ -23,6 +23,8 @@ class BacktestOrder:
     fill_price: float | None = None
     parent_order_id: str | None = None
     exit_reason: str | None = None
+    trail_percent: float | None = None
+    trail_anchor_price: float | None = None
 
 
 class BacktestOrderManager:
@@ -40,14 +42,29 @@ class BacktestOrderManager:
         return self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="market")
 
     def submit_trailing_stop_order(self, symbol, qty, side, trail_percent):
-        _ = trail_percent
-        return self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="trailing_stop")
+        pct = float(trail_percent)
+        if pct <= 0:
+            raise ValueError("trail_percent must be positive")
+        order = self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="trailing_stop")
+        order.trail_percent = pct
+        position = self.broker.get_position(symbol)
+        if position is not None:
+            order.trail_anchor_price = float(position.last_price)
+        return order
 
     def cancel_all_orders(self):
         for order in self._orders.values():
             if order.status in {"new", "accepted"}:
                 order.status = "cancelled"
         return list(self._orders.values())
+
+    def cancel_order(self, order_id: str) -> BacktestOrder | None:
+        order = self._orders.get(order_id)
+        if order is None:
+            return None
+        if order.status in {"new", "accepted"}:
+            order.status = "cancelled"
+        return order
 
     def close_all_positions(self, reason: str | None = None):
         orders = []
@@ -98,7 +115,7 @@ class BacktestOrderManager:
         _ = current_bar
         fills: list[FillEvent] = []
         for order in self.get_open_orders():
-            if order.order_type not in {"market", "trailing_stop"}:
+            if order.order_type != "market":
                 continue
             if order.side.lower() == "sell" and order.qty > 0 and not self.run_cfg.get("allow_short", True):
                 has_position = self.broker.get_position(order.symbol) is not None
@@ -131,6 +148,54 @@ class BacktestOrderManager:
             fills.append(fill)
         return fills
 
+    def process_trailing_stops(self, current_bar) -> list[FillEvent]:
+        fills: list[FillEvent] = []
+        bar_high = float(current_bar["high"])
+        bar_low = float(current_bar["low"])
+        bar_time = current_bar["timestamp_et"].to_pydatetime()
+        for order in self.get_open_orders():
+            if order.order_type != "trailing_stop":
+                continue
+            if order.trail_percent is None:
+                continue
+            anchor = order.trail_anchor_price
+            if anchor is None:
+                position = self.broker.get_position(order.symbol)
+                if position is None:
+                    order.status = "cancelled"
+                    continue
+                anchor = float(position.last_price)
+
+            if order.side == "sell":
+                anchor = max(anchor, bar_high)
+                trigger_price = anchor * (1.0 - (order.trail_percent / 100.0))
+                triggered = bar_low <= trigger_price
+            else:
+                anchor = min(anchor, bar_low)
+                trigger_price = anchor * (1.0 + (order.trail_percent / 100.0))
+                triggered = bar_high >= trigger_price
+            order.trail_anchor_price = anchor
+
+            if not triggered:
+                continue
+
+            fill_price = self._apply_price_adjustments(trigger_price, order.side)
+            order.status = "filled"
+            order.fill_price = fill_price
+            order.filled_at = bar_time
+            fill = FillEvent(
+                order_id=order.order_id,
+                symbol=order.symbol,
+                qty=order.qty,
+                side=order.side,
+                fill_price=fill_price,
+                filled_at=bar_time,
+                exit_reason=order.exit_reason,
+            )
+            self.broker.apply_fill(fill)
+            fills.append(fill)
+        return fills
+
     def _submit_order(self, symbol: str, qty: int, side: str, order_type: str) -> BacktestOrder:
         if qty <= 0:
             raise ValueError("qty must be positive")
@@ -140,7 +205,7 @@ class BacktestOrderManager:
             qty=qty,
             side=str(side).lower(),
             order_type=order_type,
-            status="new",
+            status="accepted" if order_type == "trailing_stop" else "new",
             submitted_at=datetime.utcnow(),
         )
         self._orders[order.order_id] = order

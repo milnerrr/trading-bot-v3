@@ -54,6 +54,7 @@ def _position(side: str = "long", entry_time: datetime | None = None):
     pos = MagicMock()
     pos.side = side
     pos.entry_time = entry_time
+    pos.avg_entry_price = 600.0
     pos.consecutive_boundary_breach_bars = 0
     pos.symbol = "SPY"
     return pos
@@ -241,6 +242,135 @@ def test_legacy_behaviour_with_confirmation_1_and_min_hold_0(mock_noise_calc, mo
         expected.append((expected_breach, "boundary_exit" if expected_breach else "", expected_crossed if expected_breach else False))
 
     assert observed == expected
+
+
+def test_vwap_take_profit_triggers_for_profitable_long(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"vwap_take_profit": {"enabled": True, "min_profit_pct": 0.0}},
+    )
+    pos = _position("long", ny_time(10, 0))
+    pos.avg_entry_price = 599.0
+    should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 620.0, "lower": 590.0, "avg_daily_return": 0.01},
+        vwap=601.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "vwap_take_profit"
+    assert crossed_vwap is True
+
+
+def test_vwap_take_profit_triggers_for_profitable_short(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"vwap_take_profit": {"enabled": True, "min_profit_pct": 0.0}},
+    )
+    pos = _position("short", ny_time(10, 0))
+    pos.avg_entry_price = 602.0
+    should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 610.0, "lower": 580.0, "avg_daily_return": 0.01},
+        vwap=599.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "vwap_take_profit"
+    assert crossed_vwap is True
+
+
+def test_vwap_take_profit_respects_profit_guard(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"vwap_take_profit": {"enabled": True, "min_profit_pct": 0.0}},
+    )
+    pos = _position("long", ny_time(10, 0))
+    pos.avg_entry_price = 602.0
+    should_exit, reason, _ = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 620.0, "lower": 580.0, "avg_daily_return": 0.01},
+        vwap=601.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "boundary_exit"
+
+
+def test_vwap_take_profit_respects_min_profit_threshold(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"vwap_take_profit": {"enabled": True, "min_profit_pct": 0.5}},
+    )
+    pos = _position("long", ny_time(10, 0))
+    pos.avg_entry_price = 599.0
+    should_exit, reason, _ = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 620.0, "lower": 580.0, "avg_daily_return": 0.01},
+        vwap=601.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "boundary_exit"
+
+
+def test_vwap_take_profit_can_be_disabled(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"vwap_take_profit": {"enabled": False, "min_profit_pct": 0.0}},
+    )
+    pos = _position("long", ny_time(10, 0))
+    pos.avg_entry_price = 599.0
+    should_exit, reason, _ = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 620.0, "lower": 580.0, "avg_daily_return": 0.01},
+        vwap=601.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "boundary_exit"
+
+
+def test_vwap_take_profit_wins_when_both_exit_paths_trigger(mock_noise_calc, mock_vwap_calc, mock_risk_manager):
+    local_engine = SignalEngine(
+        noise_calculator=mock_noise_calc,
+        vwap_calculator=mock_vwap_calc,
+        risk_manager=mock_risk_manager,
+        executor=MagicMock(),
+        config={"signal_engine": {"boundary_exit_confirmation_bars": 1}, "vwap_take_profit": {"enabled": True}},
+    )
+    pos = _position("long", ny_time(10, 0))
+    pos.avg_entry_price = 599.0
+    should_exit, reason, crossed_vwap = local_engine.evaluate_exit_signal(
+        600.0,
+        pos,
+        {"upper": 620.0, "lower": 605.0, "avg_daily_return": 0.01},
+        vwap=601.0,
+        current_time=ny_time(10, 31),
+    )
+    assert should_exit is True
+    assert reason == "vwap_take_profit"
+    assert crossed_vwap is True
 
 
 def test_halted_bot_suppresses_entry_signals(engine, mock_risk_manager):
