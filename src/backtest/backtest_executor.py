@@ -155,6 +155,8 @@ class BacktestExecutor:
                         int(fill.qty),
                         stop_side,
                         trail_percent,
+                        entry_price=float(fill.fill_price),
+                        min_profit_activation_pct=self._trailing_stop_min_profit_activation_pct(),
                     )
                     stop_order.exit_reason = "trailing_stop"
                     self._active_trailing_stop_order_id = stop_order.order_id
@@ -314,3 +316,7 @@ class BacktestExecutor:
             }
         )
         self._active_trade = None
+
+    def _trailing_stop_min_profit_activation_pct(self) -> float:
+        trailing_cfg = self.config.get("trailing_stop", {})
+        return max(float(trailing_cfg.get("min_profit_activation_pct", 0.3) or 0.3), 0.0)

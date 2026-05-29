@@ -39,6 +39,8 @@ class EventReplayEngine:
         self.config = config
         self._daily_equity_rows: list[dict[str, Any]] = []
         self._event_log: list[dict[str, Any]] = []
+        self._vwap_diag_rows: list[dict[str, Any]] = []
+        self._position_diag_state: dict[str, dict[str, Any]] = {}
         self._eod_flat_time = _EOD_FLAT_TIME
 
     def run_session(self, session_date, params: dict) -> dict:
@@ -100,6 +102,7 @@ class EventReplayEngine:
             self.executor.broker.mark_to_market(symbol, current_price, ts)
             existing_position = self.executor.broker.get_position(symbol)
             bar_row = bars_iloc[i]
+            self._record_vwap_diagnostic(ts, symbol, existing_position, current_price, vwap)
 
             active_side = self.risk_manager.current_position_side
             if active_side is not None:
@@ -179,6 +182,8 @@ class EventReplayEngine:
         sessions = self.data_provider.get_trading_sessions(start_date, end_date)
         self._daily_equity_rows = []
         self._event_log = []
+        self._vwap_diag_rows = []
+        self._position_diag_state = {}
         for session_date in sessions:
             self.run_session(session_date, params)
         daily_equity_df = pd.DataFrame(self._daily_equity_rows)
@@ -188,4 +193,57 @@ class EventReplayEngine:
             "order_log": self.executor.get_order_log(),
             "daily_equity": daily_equity_df,
             "event_log": list(self._event_log),
+            "vwap_diagnostic": pd.DataFrame(self._vwap_diag_rows),
         }
+
+    def _record_vwap_diagnostic(
+        self,
+        ts,
+        symbol: str,
+        existing_position: Any | None,
+        current_price: float,
+        session_vwap: float | None,
+    ) -> None:
+        if existing_position is None:
+            self._position_diag_state.clear()
+            return
+
+        side = "long" if float(getattr(existing_position, "qty", 0)) >= 0 else "short"
+        entry_price = float(getattr(existing_position, "avg_entry_price", current_price))
+        entry_time = getattr(existing_position, "entry_time", None)
+        entry_time_iso = entry_time.isoformat() if entry_time is not None else ""
+        trade_id = f"{symbol}:{side}:{entry_time_iso}:{entry_price:.6f}"
+        state = self._position_diag_state.get(trade_id)
+        if state is None:
+            state = {"prev_delta": None, "vwap_cross_observed": False}
+
+        if side == "long":
+            in_profit = current_price > entry_price
+        else:
+            in_profit = current_price < entry_price
+
+        delta = None if session_vwap is None else float(current_price) - float(session_vwap)
+        prev_delta = state.get("prev_delta")
+        cross_this_bar = False
+        if delta is not None:
+            if prev_delta is not None:
+                cross_this_bar = (delta == 0.0) or (prev_delta == 0.0) or ((delta > 0.0) != (prev_delta > 0.0))
+            state["prev_delta"] = delta
+        if cross_this_bar:
+            state["vwap_cross_observed"] = True
+
+        self._position_diag_state = {trade_id: state}
+        self._vwap_diag_rows.append(
+            {
+                "timestamp": ts.isoformat(),
+                "symbol": symbol,
+                "side": side,
+                "entry_time": entry_time_iso,
+                "entry_price": entry_price,
+                "current_price": float(current_price),
+                "session_vwap": float(session_vwap) if session_vwap is not None else None,
+                "in_profit": bool(in_profit),
+                "vwap_cross_observed": bool(state["vwap_cross_observed"]),
+                "vwap_intersect_this_bar": bool(cross_this_bar),
+            }
+        )

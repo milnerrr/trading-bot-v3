@@ -25,6 +25,9 @@ class BacktestOrder:
     exit_reason: str | None = None
     trail_percent: float | None = None
     trail_anchor_price: float | None = None
+    trail_entry_price: float | None = None
+    trail_min_profit_activation_pct: float = 0.0
+    trail_is_activated: bool = False
 
 
 class BacktestOrderManager:
@@ -41,15 +44,32 @@ class BacktestOrderManager:
     def submit_market_order(self, symbol, qty, side):
         return self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="market")
 
-    def submit_trailing_stop_order(self, symbol, qty, side, trail_percent):
+    def submit_trailing_stop_order(
+        self,
+        symbol,
+        qty,
+        side,
+        trail_percent,
+        *,
+        entry_price: float | None = None,
+        min_profit_activation_pct: float = 0.0,
+    ):
         pct = float(trail_percent)
         if pct <= 0:
             raise ValueError("trail_percent must be positive")
         order = self._submit_order(symbol=symbol, qty=int(qty), side=side, order_type="trailing_stop")
         order.trail_percent = pct
+        order.trail_min_profit_activation_pct = max(float(min_profit_activation_pct), 0.0)
         position = self.broker.get_position(symbol)
         if position is not None:
             order.trail_anchor_price = float(position.last_price)
+            if entry_price is None:
+                entry_price = getattr(position, "avg_entry_price", None)
+                if entry_price is None:
+                    entry_price = position.last_price
+        if entry_price is not None:
+            order.trail_entry_price = float(entry_price)
+        order.trail_is_activated = order.trail_min_profit_activation_pct <= 0.0
         return order
 
     def cancel_all_orders(self):
@@ -175,6 +195,17 @@ class BacktestOrderManager:
                 trigger_price = anchor * (1.0 + (order.trail_percent / 100.0))
                 triggered = bar_high >= trigger_price
             order.trail_anchor_price = anchor
+            if not order.trail_is_activated:
+                activation_pct = float(order.trail_min_profit_activation_pct or 0.0)
+                entry_price = float(order.trail_entry_price or anchor)
+                if order.side == "sell":
+                    activation_price = entry_price * (1.0 + (activation_pct / 100.0))
+                    order.trail_is_activated = anchor >= activation_price
+                else:
+                    activation_price = entry_price * (1.0 - (activation_pct / 100.0))
+                    order.trail_is_activated = anchor <= activation_price
+            if not order.trail_is_activated:
+                continue
 
             if not triggered:
                 continue

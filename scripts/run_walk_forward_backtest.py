@@ -176,6 +176,7 @@ def cli() -> int:
         "selected_params_by_fold": pd.DataFrame(result.selected_params_by_fold),
         "parameter_surface": pd.DataFrame(result.parameter_surface),
         "trades": result.trades,
+        "vwap_diagnostic": result.vwap_diagnostic,
         "daily_equity": result.daily_equity,
         "fold_metrics": result.fold_metrics,
         "aggregate_metrics": {

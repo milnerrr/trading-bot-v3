@@ -24,6 +24,8 @@ class ReportWriter:
         self._write_df(run_dir / "selected_params_by_fold.csv", payload["selected_params_by_fold"])
         self._write_df(run_dir / "parameter_surface.csv", payload["parameter_surface"])
         self._write_df(run_dir / "trades.csv", payload["trades"])
+        if "vwap_diagnostic" in payload:
+            self._write_df(run_dir / "vwap_diagnostic.csv", payload["vwap_diagnostic"])
         self._write_df(run_dir / "daily_equity.csv", payload["daily_equity"])
         self._write_df(run_dir / "fold_metrics.csv", payload["fold_metrics"])
         self._write_json(run_dir / "aggregate_metrics.json", payload["aggregate_metrics"])

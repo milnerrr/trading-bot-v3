@@ -161,9 +161,9 @@ class SignalEngine:
         tp_cfg = self.config.get("vwap_take_profit", {})
         return bool(tp_cfg.get("enabled", True))
 
-    def _vwap_take_profit_min_profit_pct(self) -> float:
-        tp_cfg = self.config.get("vwap_take_profit", {})
-        return max(float(tp_cfg.get("min_profit_pct", 0.0)), 0.0)
+    def _vwap_tp_min_profit_pct(self) -> float:
+        engine_cfg = self.config.get("signal_engine", {})
+        return max(float(engine_cfg.get("vwap_tp_min_profit_pct", 0.15)), 0.0)
 
     def _entry_price(self, existing_position: Any | None) -> float | None:
         if existing_position is not None:
@@ -190,17 +190,17 @@ class SignalEngine:
 
         if position_side == "long":
             in_profit = current_price > entry_price
-            crossed_take_profit_line = current_price <= float(session_vwap)
+            crossed_take_profit_line = current_price >= float(session_vwap)
             profit_pct = ((current_price / entry_price) - 1.0) * 100.0
         else:
             in_profit = current_price < entry_price
-            crossed_take_profit_line = current_price >= float(session_vwap)
-            profit_pct = ((entry_price / current_price) - 1.0) * 100.0
+            crossed_take_profit_line = current_price <= float(session_vwap)
+            profit_pct = ((entry_price - current_price) / entry_price) * 100.0
 
         if not in_profit or not crossed_take_profit_line:
             return False
 
-        return profit_pct >= self._vwap_take_profit_min_profit_pct()
+        return profit_pct >= self._vwap_tp_min_profit_pct()
 
     def _boundary_exit_confirmation_bars(self) -> int:
         engine_cfg = self.config.get("signal_engine", {})

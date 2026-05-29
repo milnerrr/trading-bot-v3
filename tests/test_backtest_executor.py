@@ -206,3 +206,26 @@ def test_trailing_stop_exit_records_trailing_reason():
     trades = executor.get_trade_log()
     assert len(trades) == 1
     assert trades[0]["exit_reason"] == "trailing_stop"
+
+
+def test_trailing_stop_waits_for_profit_activation_threshold():
+    strategy_cfg = _strategy_config()
+    strategy_cfg["trailing_stop"] = {"min_profit_activation_pct": 0.3}
+    bt_cfg = _backtest_config()
+    broker = BacktestBroker(10000.0, bt_cfg)
+    order_manager = BacktestOrderManager(broker, bt_cfg)
+    risk_manager = RiskManager(strategy_cfg, broker, order_manager, notifier=None)
+    risk_manager.initialise_session()
+    executor = BacktestExecutor(broker, order_manager, risk_manager, strategy_cfg)
+
+    entry_bar = _bar("2026-01-05 10:00:00", 100.0, 100.0, high_px=100.2, low_px=99.9)
+    next_bar = _bar("2026-01-05 10:01:00", 100.0, 100.0, high_px=100.2, low_px=99.9)
+    executor.handle_signal("LONG", entry_bar, {"avg_daily_return": 0.01}, vwap=100.0, vix=18.0)
+    executor.process_fills(entry_bar, next_bar)
+
+    assert executor.process_trailing_stops(_bar("2026-01-05 10:02:00", 100.0, 100.0, high_px=100.2, low_px=99.1)) is False
+    assert executor.get_trade_log() == []
+
+    assert executor.process_trailing_stops(_bar("2026-01-05 10:03:00", 100.5, 100.5, high_px=100.5, low_px=100.2)) is False
+    assert executor.process_trailing_stops(_bar("2026-01-05 10:04:00", 99.3, 99.3, high_px=99.5, low_px=99.2)) is True
+    assert len(executor.get_trade_log()) == 1

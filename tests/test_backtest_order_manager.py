@@ -170,3 +170,30 @@ def test_trailing_stop_buy_triggers_after_bounce_from_low():
     assert len(fills) == 1
     assert fills[0].exit_reason == "trailing_stop"
     assert broker.get_position("SPY") is None
+
+
+def test_trailing_stop_does_not_activate_until_min_profit_threshold():
+    cfg = _config()
+    broker = BacktestBroker(initial_equity=10000.0, config=cfg)
+    broker.apply_fill(FillEvent("seed", "SPY", 1, "buy", 100.0, datetime(2026, 1, 5, 10, 0, 0)))
+    manager = BacktestOrderManager(broker, cfg)
+    order = manager.submit_trailing_stop_order(
+        "SPY",
+        1,
+        "sell",
+        trail_percent=1.0,
+        entry_price=100.0,
+        min_profit_activation_pct=0.3,
+    )
+    order.exit_reason = "trailing_stop"
+
+    # Pullback below the theoretical trigger should not fire because max favorable
+    # move has not reached +0.3% from entry yet.
+    inactive_fills = manager.process_trailing_stops(
+        _bar("2026-01-05 10:01:00", 100.0, 100.0, high_px=100.2, low_px=99.1)
+    )
+    assert inactive_fills == []
+
+    manager.process_trailing_stops(_bar("2026-01-05 10:02:00", 100.4, 100.4, high_px=100.4, low_px=100.1))
+    active_fills = manager.process_trailing_stops(_bar("2026-01-05 10:03:00", 99.3, 99.3, high_px=99.5, low_px=99.2))
+    assert len(active_fills) == 1
