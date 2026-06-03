@@ -6,7 +6,7 @@ The active system lives in `src/`. A previous crypto and Hidden Markov Model (HM
 
 ## Why this repository is structured the way it is
 
-Trading on probabilistic signals has the same core engineering problem as any non-deterministic system: a strategy that looks good on a single backtest can be overfit, leaky, or behave differently in production. This codebase is built to guard against that:
+Trading on probabilistic signals faces the same fundamental engineering challenge as any other stochastic system: a strategy that looks compelling on a single backtest can be overfitted, structurally leaky, or exhibit materially different behaviour once it goes live in production. This codebase is built to guard against that:
 
 - **Walk-forward validation, not single backtests.** `src/backtest/walk_forward.py` optimises parameters on rolling in-sample windows and evaluates strictly out-of-sample, with a purge gap between train and test folds to prevent look-ahead leakage. Selected parameters are frozen before the test window is ever touched.
 - **Backtest-to-live parity checking.** `src/backtest/parity_checker.py` compares the event stream produced by the backtest replay engine against a reference stream event-by-event within a numerical tolerance, so divergence between simulated and live behaviour is detected rather than assumed away.
@@ -50,7 +50,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Fill in `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` and optional Discord settings in `.env`. No credentials are committed to the repository; `.env` is git-ignored and only `.env.example` (placeholders) is tracked.
+Please note that Live trading requires a set of Alpaca API keys. Fill in `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` and optional Discord settings in `.env`. No credentials are committed to the repository; `.env` is git-ignored and only `.env.example` (placeholders) is tracked.
 
 ## Run
 
