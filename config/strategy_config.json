@@ -4,7 +4,8 @@
   "noise_boundary": {
     "lookback_days": 14,
     "check_intervals_minutes": [0, 30],
-    "gap_adjustment_enabled": true
+    "legacy_gap_adjustment": false,
+    "use_absolute_returns": true
   },
   "vwap_exit": {
     "enabled": true,
@@ -15,7 +16,15 @@
   },
   "signal_engine": {
     "boundary_exit_confirmation_bars": 2,
-    "min_holding_minutes": 0
+    "min_holding_minutes": 0,
+    "vwap_tp_min_profit_pct": 0.75
+  },
+  "vwap_take_profit": {
+    "enabled": true,
+    "min_profit_pct": 0.0
+  },
+  "trailing_stop": {
+    "min_profit_activation_pct": 0.3
   },
   "position_sizing": {
     "mode": "volatility_targeted",

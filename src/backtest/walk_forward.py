@@ -40,6 +40,7 @@ class WalkForwardResult:
     selected_params_by_fold: list[dict[str, Any]]
     parameter_surface: list[dict[str, Any]]
     trades: pd.DataFrame
+    vwap_diagnostic: pd.DataFrame
     daily_equity: pd.DataFrame
     fold_metrics: pd.DataFrame
     aggregate_metrics: dict[str, Any]
@@ -105,6 +106,7 @@ class WalkForwardEngine:
         selected_params_rows: list[dict[str, Any]] = []
         parameter_surface_rows: list[dict[str, Any]] = []
         trades_all: list[pd.DataFrame] = []
+        vwap_diag_all: list[pd.DataFrame] = []
         equity_all: list[pd.DataFrame] = []
         fold_metrics_rows: list[dict[str, Any]] = []
 
@@ -127,11 +129,14 @@ class WalkForwardEngine:
             test_result = self.test_out_of_sample(fold, selected_params)
             if not test_result["trades"].empty:
                 trades_all.append(test_result["trades"])
+            if not test_result["vwap_diagnostic"].empty:
+                vwap_diag_all.append(test_result["vwap_diagnostic"])
             if not test_result["daily_equity"].empty:
                 equity_all.append(test_result["daily_equity"])
             fold_metrics_rows.append(test_result["fold_metrics"])
 
         trades_df = pd.concat(trades_all, ignore_index=True) if trades_all else pd.DataFrame()
+        vwap_diag_df = pd.concat(vwap_diag_all, ignore_index=True) if vwap_diag_all else pd.DataFrame()
         daily_equity_df = pd.concat(equity_all, ignore_index=True) if equity_all else pd.DataFrame()
         fold_metrics_df = pd.DataFrame(fold_metrics_rows)
         aggregate = self.metrics.calculate_aggregate_metrics(fold_metrics_df, trades_df, daily_equity_df)
@@ -140,6 +145,7 @@ class WalkForwardEngine:
             selected_params_by_fold=selected_params_rows,
             parameter_surface=parameter_surface_rows,
             trades=trades_df,
+            vwap_diagnostic=vwap_diag_df,
             daily_equity=daily_equity_df,
             fold_metrics=fold_metrics_df,
             aggregate_metrics=aggregate,
@@ -233,7 +239,8 @@ class WalkForwardEngine:
         noise_cfg = merged_strategy.get("noise_boundary", {})
         noise_calc = NoiseBoundaryCalculator(
             lookback_days=int(noise_cfg.get("lookback_days", 14)),
-            gap_adjustment_enabled=bool(noise_cfg.get("gap_adjustment_enabled", True)),
+            legacy_gap_adjustment=bool(noise_cfg.get("legacy_gap_adjustment", False)),
+            use_absolute_returns=bool(noise_cfg.get("use_absolute_returns", True)),
         )
         vwap_calc = VWAPCalculator()
         run_cfg = self.backtest_config["run"]
@@ -267,6 +274,7 @@ class WalkForwardEngine:
         fold_metrics["window_type"] = window_type
         return {
             "trades": trades,
+            "vwap_diagnostic": pd.DataFrame(period_result["vwap_diagnostic"]),
             "daily_equity": daily_equity,
             "fold_metrics": fold_metrics,
             "event_log": period_result["event_log"],

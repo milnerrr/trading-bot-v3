@@ -38,7 +38,8 @@ def _build_replay_stack(
     noise_cfg = strategy_config.get("noise_boundary", {})
     noise_calc = NoiseBoundaryCalculator(
         lookback_days=int(noise_cfg.get("lookback_days", 14)),
-        gap_adjustment_enabled=bool(noise_cfg.get("gap_adjustment_enabled", True)),
+        legacy_gap_adjustment=bool(noise_cfg.get("legacy_gap_adjustment", False)),
+        use_absolute_returns=bool(noise_cfg.get("use_absolute_returns", True)),
     )
     vwap_calc = VWAPCalculator()
     run_cfg = backtest_config["run"]

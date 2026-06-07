@@ -115,6 +115,17 @@ class SignalEngine:
         session_vwap = vwap if vwap is not None else self.vwap_calculator.get_vwap()
         confirmation_bars = self._boundary_exit_confirmation_bars()
         min_holding_minutes = self._min_holding_minutes()
+        entry_price = self._entry_price(existing_position)
+
+        should_take_profit = self._vwap_take_profit_enabled() and self._vwap_take_profit_triggered(
+            current_price=current_price,
+            session_vwap=session_vwap,
+            position_side=position_side,
+            entry_price=entry_price,
+        )
+        if should_take_profit:
+            self._set_breach_counter(existing_position, 0)
+            return True, "vwap_take_profit", True
 
         boundary_breached = False
         crossed_session_vwap = False
@@ -145,6 +156,51 @@ class SignalEngine:
             return False, "", False
 
         return True, "boundary_exit", crossed_session_vwap
+
+    def _vwap_take_profit_enabled(self) -> bool:
+        tp_cfg = self.config.get("vwap_take_profit", {})
+        return bool(tp_cfg.get("enabled", True))
+
+    def _vwap_tp_min_profit_pct(self) -> float:
+        engine_cfg = self.config.get("signal_engine", {})
+        return max(float(engine_cfg.get("vwap_tp_min_profit_pct", 0.15)), 0.0)
+
+    def _entry_price(self, existing_position: Any | None) -> float | None:
+        if existing_position is not None:
+            direct_entry = getattr(existing_position, "avg_entry_price", None)
+            if direct_entry is None:
+                direct_entry = getattr(existing_position, "entry_price", None)
+            if direct_entry is not None:
+                return float(direct_entry)
+        fallback_entry = getattr(self.risk_manager, "current_position_entry_price", None)
+        if fallback_entry is None:
+            return None
+        return float(fallback_entry)
+
+    def _vwap_take_profit_triggered(
+        self,
+        *,
+        current_price: float,
+        session_vwap: float | None,
+        position_side: str,
+        entry_price: float | None,
+    ) -> bool:
+        if session_vwap is None or entry_price is None:
+            return False
+
+        if position_side == "long":
+            in_profit = current_price > entry_price
+            crossed_take_profit_line = current_price >= float(session_vwap)
+            profit_pct = ((current_price / entry_price) - 1.0) * 100.0
+        else:
+            in_profit = current_price < entry_price
+            crossed_take_profit_line = current_price <= float(session_vwap)
+            profit_pct = ((entry_price - current_price) / entry_price) * 100.0
+
+        if not in_profit or not crossed_take_profit_line:
+            return False
+
+        return profit_pct >= self._vwap_tp_min_profit_pct()
 
     def _boundary_exit_confirmation_bars(self) -> int:
         engine_cfg = self.config.get("signal_engine", {})

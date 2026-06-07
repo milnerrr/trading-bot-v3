@@ -16,7 +16,7 @@ class _DummyProvider:
 def _base_strategy():
     return {
         "symbol": "SPY",
-        "noise_boundary": {"lookback_days": 14, "gap_adjustment_enabled": True},
+        "noise_boundary": {"lookback_days": 14, "legacy_gap_adjustment": False, "use_absolute_returns": True},
         "position_sizing": {"target_daily_vol_pct": 2.0, "max_leverage": 4.0, "max_position_pct_of_equity": 1.0},
         "risk_manager": {
             "max_daily_loss_pct": 2.0,

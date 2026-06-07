@@ -42,7 +42,11 @@ def run_backtest(
     config = json.loads(Path("config/strategy_config.json").read_text(encoding="utf-8"))
     alpaca_client = AlpacaClient(data_feed=config.get("data_feed", "sip"))
     market_data = MarketDataService(alpaca_client)
-    noise_calc = NoiseBoundaryCalculator(config["noise_boundary"]["lookback_days"])
+    noise_calc = NoiseBoundaryCalculator(
+        lookback_days=int(config["noise_boundary"]["lookback_days"]),
+        legacy_gap_adjustment=bool(config["noise_boundary"].get("legacy_gap_adjustment", False)),
+        use_absolute_returns=bool(config["noise_boundary"].get("use_absolute_returns", True)),
+    )
     vwap_calc = VWAPCalculator()
     minute_bars = market_data.get_historical_minute_bars(symbol, start, end)
     daily_bars = market_data.get_historical_daily_bars(symbol, config["noise_boundary"]["lookback_days"])

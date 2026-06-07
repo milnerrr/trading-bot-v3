@@ -32,6 +32,7 @@ class BacktestExecutor:
         self._pending_entries: dict[str, dict[str, Any]] = {}
         self._pending_exits: dict[str, dict[str, Any]] = {}
         self._active_trade: _ActiveTrade | None = None
+        self._active_trailing_stop_order_id: str | None = None
         self._context: dict[str, Any] = {"run_id": None, "fold_id": None, "window_type": None, "params_hash": None}
 
     def set_context(self, *, run_id=None, fold_id=None, window_type=None, params_hash=None) -> None:
@@ -81,6 +82,7 @@ class BacktestExecutor:
             "signal": signal,
             "bar_time": bar["timestamp_et"].to_pydatetime(),
             "qty": qty,
+            "trail_percent": max(float(boundaries.get("avg_daily_return", 0.0)) * 100.0, 0.0),
         }
         self._order_log.append(
             {
@@ -98,6 +100,9 @@ class BacktestExecutor:
         position = self.broker.get_position(self.config["symbol"])
         if position is None:
             return
+        if self._active_trailing_stop_order_id is not None:
+            self.order_manager.cancel_order(self._active_trailing_stop_order_id)
+            self._active_trailing_stop_order_id = None
         order = self.order_manager.close_position(self.config["symbol"])
         if order is None:
             return
@@ -124,7 +129,8 @@ class BacktestExecutor:
         fills = self.order_manager.process_pending_orders(current_bar, next_bar)
         for fill in fills:
             if fill.order_id in self._pending_entries:
-                signal = self._pending_entries.pop(fill.order_id)["signal"]
+                entry_payload = self._pending_entries.pop(fill.order_id)
+                signal = entry_payload["signal"]
                 self._active_trade = _ActiveTrade(
                     symbol=fill.symbol,
                     side="LONG" if signal == "LONG" else "SHORT",
@@ -141,6 +147,31 @@ class BacktestExecutor:
                     float(fill.fill_price),
                     int(fill.qty),
                 )
+                trail_percent = float(entry_payload.get("trail_percent", 0.0) or 0.0)
+                if trail_percent > 0:
+                    stop_side = "sell" if signal == "LONG" else "buy"
+                    stop_order = self.order_manager.submit_trailing_stop_order(
+                        fill.symbol,
+                        int(fill.qty),
+                        stop_side,
+                        trail_percent,
+                        entry_price=float(fill.fill_price),
+                        min_profit_activation_pct=self._trailing_stop_min_profit_activation_pct(),
+                    )
+                    stop_order.exit_reason = "trailing_stop"
+                    self._active_trailing_stop_order_id = stop_order.order_id
+                    self._order_log.append(
+                        {
+                            "order_id": stop_order.order_id,
+                            "symbol": stop_order.symbol,
+                            "side": stop_order.side,
+                            "qty": stop_order.qty,
+                            "status": stop_order.status,
+                            "signal": "EXIT",
+                            "exit_reason": "trailing_stop",
+                            "timestamp": fill.filled_at.isoformat(),
+                        }
+                    )
             elif self._active_trade is not None and (
                 fill.order_id in self._pending_exits or getattr(fill, "exit_reason", None) is not None
             ):
@@ -159,6 +190,25 @@ class BacktestExecutor:
                     order_entry["filled_at"] = fill.filled_at.isoformat()
                     order_entry["fill_price"] = float(fill.fill_price)
                     break
+
+    def process_trailing_stops(self, current_bar) -> bool:
+        fills = self.order_manager.process_trailing_stops(current_bar)
+        triggered = False
+        for fill in fills:
+            if self._active_trade is None:
+                continue
+            reason = getattr(fill, "exit_reason", None) or "trailing_stop"
+            crossed_session_vwap = reason == "vwap_take_profit"
+            self._record_exit_fill(fill, reason, crossed_session_vwap)
+            triggered = True
+
+            for order_entry in reversed(self._order_log):
+                if order_entry.get("order_id") == fill.order_id:
+                    order_entry["status"] = "filled"
+                    order_entry["filled_at"] = fill.filled_at.isoformat()
+                    order_entry["fill_price"] = float(fill.fill_price)
+                    break
+        return triggered
 
     def pre_bar_risk_checks(self, bar, worst_case_price: float) -> bool:
         if self.risk_manager.current_position_entry_price is None:
@@ -187,6 +237,9 @@ class BacktestExecutor:
     def _execute_hard_stop_exit(self, bar) -> None:
         if self._active_trade is None:
             return
+        if self._active_trailing_stop_order_id is not None:
+            self.order_manager.cancel_order(self._active_trailing_stop_order_id)
+            self._active_trailing_stop_order_id = None
         risk_cfg = self.config.get("risk_manager", {})
         hard_stop_pct = float(risk_cfg.get("hard_stop_pct", 0.0) or 0.0)
         if hard_stop_pct <= 0:
@@ -240,6 +293,7 @@ class BacktestExecutor:
         hold_minutes = (fill.filled_at - self._active_trade.entry_time).total_seconds() / 60.0
         self.risk_manager.update_pnl(pnl)
         self.risk_manager.clear_entry(fill.symbol)
+        self._active_trailing_stop_order_id = None
         self._trade_log.append(
             {
                 "run_id": self._context["run_id"],
@@ -262,3 +316,7 @@ class BacktestExecutor:
             }
         )
         self._active_trade = None
+
+    def _trailing_stop_min_profit_activation_pct(self) -> float:
+        trailing_cfg = self.config.get("trailing_stop", {})
+        return max(float(trailing_cfg.get("min_profit_activation_pct", 0.3) or 0.3), 0.0)

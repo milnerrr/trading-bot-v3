@@ -45,7 +45,8 @@ def cli() -> None:
     def _run_event_log():
         noise = NoiseBoundaryCalculator(
             lookback_days=int(strategy_config["noise_boundary"].get("lookback_days", 14)),
-            gap_adjustment_enabled=bool(strategy_config["noise_boundary"].get("gap_adjustment_enabled", True)),
+            legacy_gap_adjustment=bool(strategy_config["noise_boundary"].get("legacy_gap_adjustment", False)),
+            use_absolute_returns=bool(strategy_config["noise_boundary"].get("use_absolute_returns", True)),
         )
         vwap = VWAPCalculator()
         merged = dict(strategy_config)
